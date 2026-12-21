@@ -1,5 +1,7 @@
 const express = require('express');
 const router = express.Router();
+const { decodeRowKey, encodeRowKey } = require('../db/row-key');
+const { normalizePagination } = require('../db/validation');
 
 router.use((req, res, next) => {
   if (!req.adapter) return res.redirect('/');
@@ -40,28 +42,27 @@ router.get('/:db/:table/structure', async (req, res) => {
 
 router.get('/:db/:table/browse', async (req, res) => {
   const { db, table } = req.params;
-  const page = parseInt(req.query.page) || 1;
-  const perPage = parseInt(req.query.perPage) || 25;
+  const { page, perPage } = normalizePagination(req.query.page, req.query.perPage);
   const sortCol = req.query.sort || null;
   const sortDir = req.query.dir === 'DESC' ? 'DESC' : 'ASC';
 
   try {
     const { rows, columns, totalRows } = await req.adapter.getTableData(db, table, { page, perPage, sortCol, sortDir });
-    const totalPages = Math.ceil(totalRows / perPage);
+    const totalPages = Math.max(1, Math.ceil(totalRows / perPage));
 
     const primaryKeys = await req.adapter.getPrimaryKeys(db, table);
-    const idColumn = primaryKeys.length > 0 ? primaryKeys[0] : (columns.length > 0 ? columns[0] : null);
+    const rowKeys = primaryKeys.length > 0 ? rows.map((row) => encodeRowKey(row, primaryKeys)) : [];
 
     res.render('table/browse', {
-      db, table, rows, columns, page, perPage, totalPages, totalRows,
-      sortCol, sortDir, idColumn, primaryKeys, user: req.session.user,
+      db, table, rows, columns, page, perPage, totalPages, totalRows, error: req.query.error || null,
+      sortCol, sortDir, rowKeys, primaryKeys, user: req.session.user,
       dbType: req.connConfig ? req.connConfig.db_type : null
     });
   } catch (err) {
     console.error(err);
     res.render('table/browse', {
       db, table, rows: [], columns: [], page: 1, perPage: 25, totalPages: 0, totalRows: 0,
-      sortCol: null, sortDir: 'ASC', idColumn: null, primaryKeys: [], user: req.session.user, error: err.message,
+      sortCol: null, sortDir: 'ASC', rowKeys: [], primaryKeys: [], user: req.session.user, error: err.message,
       dbType: req.connConfig ? req.connConfig.db_type : null
     });
   }
@@ -94,45 +95,45 @@ router.post('/:db/:table/insert', async (req, res) => {
     await req.adapter.insertRow(db, table, values);
     res.redirect(`/table/${db}/${table}/browse`);
   } catch (err) {
-    const columns = await req.adapter.getTableStructure(db, table).catch(() => [[]]);
+    const columns = await req.adapter.getTableStructure(db, table).catch(() => []);
     res.render('table/insert', { db, table, columns, user: req.session.user, error: err.message, success: null,
       dbType: req.connConfig ? req.connConfig.db_type : null });
   }
 });
 
-router.get('/:db/:table/edit/:id', async (req, res) => {
-  const { db, table, id } = req.params;
+router.get('/:db/:table/edit/:rowKey', async (req, res) => {
+  const { db, table, rowKey } = req.params;
   try {
     const columns = await req.adapter.getTableStructure(db, table);
     const primaryKeys = await req.adapter.getPrimaryKeys(db, table);
-    const idColumn = primaryKeys.length > 0 ? primaryKeys[0] : (columns.length > 0 ? columns[0].Field : null);
-
-    if (!idColumn) {
+    if (primaryKeys.length === 0) {
       return res.redirect(`/table/${db}/${table}/browse?error=` + encodeURIComponent('No primary key found.'));
     }
 
-    const row = await req.adapter.getRowById(db, table, idColumn, id);
+    const identity = decodeRowKey(rowKey, primaryKeys);
+    const row = await req.adapter.getRowByKey(db, table, identity);
     if (!row) {
       return res.redirect(`/table/${db}/${table}/browse`);
     }
-    res.render('table/edit', { db, table, columns, row, idColumn, user: req.session.user, error: null,
+    res.render('table/edit', { db, table, columns, row, rowKey, user: req.session.user, error: null,
       dbType: req.connConfig ? req.connConfig.db_type : null });
   } catch (err) {
     res.redirect(`/table/${db}/${table}/browse?error=` + encodeURIComponent(err.message));
   }
 });
 
-router.post('/:db/:table/edit/:id', async (req, res) => {
-  const { db, table, id } = req.params;
+router.post('/:db/:table/edit/:rowKey', async (req, res) => {
+  const { db, table, rowKey } = req.params;
   try {
     const columns = await req.adapter.getTableStructure(db, table);
     const primaryKeys = await req.adapter.getPrimaryKeys(db, table);
-    const idColumn = primaryKeys.length > 0 ? primaryKeys[0] : (columns.length > 0 ? columns[0].Field : null);
+    if (primaryKeys.length === 0) throw new Error('No primary key found.');
+    const identity = decodeRowKey(rowKey, primaryKeys);
 
     const values = buildValuesFromBody(req, columns);
 
     if (Object.keys(values).length > 0) {
-      await req.adapter.updateRow(db, table, idColumn, id, values);
+      await req.adapter.updateRow(db, table, identity, values);
     }
 
     res.redirect(`/table/${db}/${table}/browse`);
@@ -141,17 +142,15 @@ router.post('/:db/:table/edit/:id', async (req, res) => {
   }
 });
 
-router.post('/:db/:table/delete/:id', async (req, res) => {
-  const { db, table, id } = req.params;
+router.post('/:db/:table/delete/:rowKey', async (req, res) => {
+  const { db, table, rowKey } = req.params;
   try {
     const primaryKeys = await req.adapter.getPrimaryKeys(db, table);
-    const idColumn = primaryKeys.length > 0 ? primaryKeys[0] : null;
-
-    if (!idColumn) {
+    if (primaryKeys.length === 0) {
       return res.redirect(`/table/${db}/${table}/browse?error=` + encodeURIComponent('No primary key found.'));
     }
 
-    await req.adapter.deleteRow(db, table, idColumn, id);
+    await req.adapter.deleteRow(db, table, decodeRowKey(rowKey, primaryKeys));
     res.redirect(`/table/${db}/${table}/browse`);
   } catch (err) {
     res.redirect(`/table/${db}/${table}/browse?error=` + encodeURIComponent(err.message));
@@ -163,14 +162,16 @@ router.post('/:db/:table/delete-multi', async (req, res) => {
   const { ids } = req.body;
   try {
     const primaryKeys = await req.adapter.getPrimaryKeys(db, table);
-    const idColumn = primaryKeys.length > 0 ? primaryKeys[0] : null;
-
-    if (!idColumn || !ids || ids.length === 0) {
+    if (primaryKeys.length === 0 || !ids || ids.length === 0) {
       return res.redirect(`/table/${db}/${table}/browse`);
     }
 
-    const idList = Array.isArray(ids) ? ids : [ids];
-    await req.adapter.deleteMulti(db, table, idColumn, idList);
+    const encodedKeys = Array.isArray(ids) ? ids : [ids];
+    await req.adapter.deleteMulti(
+      db,
+      table,
+      encodedKeys.map((value) => decodeRowKey(value, primaryKeys))
+    );
     res.redirect(`/table/${db}/${table}/browse`);
   } catch (err) {
     res.redirect(`/table/${db}/${table}/browse?error=` + encodeURIComponent(err.message));
@@ -209,7 +210,7 @@ router.post('/:db/:table/structure/add-column', async (req, res) => {
     });
     res.redirect(`/table/${db}/${table}/structure`);
   } catch (err) {
-    const columns = await req.adapter.getTableStructure(db, table).catch(() => [[]]);
+    const columns = await req.adapter.getTableStructure(db, table).catch(() => []);
     res.render('table/add-column', { db, table, columns, user: req.session.user, error: err.message,
       dbType: req.connConfig ? req.connConfig.db_type : null });
   }
@@ -249,7 +250,7 @@ router.post('/:db/:table/structure/modify-column/:col', async (req, res) => {
     });
     res.redirect(`/table/${db}/${table}/structure`);
   } catch (err) {
-    const columns = await req.adapter.getTableStructure(db, table).catch(() => [[]]);
+    const columns = await req.adapter.getTableStructure(db, table).catch(() => []);
     const column = columns.find(c => c.Field === col) || { Field: col, Type: '', Null: 'YES', Default: null, Key: '', Extra: '' };
     res.render('table/modify-column', { db, table, columns, column, user: req.session.user, error: err.message,
       dbType: req.connConfig ? req.connConfig.db_type : null });

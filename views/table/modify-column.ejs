@@ -25,7 +25,7 @@
         <div class="col-md-3">
           <label class="form-label">Type</label>
           <select class="form-select" name="col_type" id="colType" required>
-            <% const types = ['INT','BIGINT','SMALLINT','TINYINT','FLOAT','DOUBLE','DECIMAL','VARCHAR','CHAR','TEXT','LONGTEXT','MEDIUMTEXT','BLOB','DATE','DATETIME','TIMESTAMP','TIME','YEAR','BOOLEAN','ENUM','SET','JSON']; %>
+            <% const types = ['INT','BIGINT','SMALLINT','TINYINT','FLOAT','DOUBLE','DECIMAL','VARCHAR','CHAR','TEXT','LONGTEXT','MEDIUMTEXT','BLOB','DATE','DATETIME','TIMESTAMP','TIME','YEAR','BOOLEAN','JSON', ...(dbType === 'mysql' ? ['ENUM','SET'] : [])]; %>
             <% types.forEach(t => { %>
               <option value="<%= t %>" <%= column.Type.toUpperCase().startsWith(t) ? 'selected' : '' %>><%= t %></option>
             <% }) %>
@@ -36,6 +36,7 @@
           <% const typeMatch = column.Type.match(/\(([^)]+)\)/); %>
           <input type="text" class="form-control" name="col_length" value="<%= typeMatch ? typeMatch[1] : '' %>" placeholder="e.g. 255">
         </div>
+        <% if (dbType === 'mysql') { %>
         <div class="col-md-3">
           <label class="form-label">Extra</label>
           <select class="form-select" name="col_extra">
@@ -46,6 +47,7 @@
             <option value="ON UPDATE CURRENT_TIMESTAMP" <%= column.Extra.includes('on update') ? 'selected' : '' %>>ON UPDATE CURRENT_TIMESTAMP</option>
           </select>
         </div>
+        <% } %>
         <div class="col-md-3">
           <label class="form-label">Allow NULL</label>
           <select class="form-select" name="col_null">
@@ -64,6 +66,7 @@
             <label class="form-check-label" for="defaultNull">Default NULL</label>
           </div>
         </div>
+        <% if (dbType === 'mysql') { %>
         <div class="col-md-3">
           <label class="form-label">Position</label>
           <select class="form-select" name="col_position" id="colPosition">
@@ -80,6 +83,7 @@
             <% }) %>
           </select>
         </div>
+        <% } %>
       </div>
       <div class="mt-4">
         <button type="submit" class="btn btn-primary"><i class="bi bi-check-lg"></i> Save Changes</button>
@@ -90,9 +94,12 @@
 </div>
 
 <script>
-document.getElementById('colPosition').addEventListener('change', function() {
-  document.getElementById('afterColGroup').style.display = this.value === 'after' ? '' : 'none';
-});
+const colPosition = document.getElementById('colPosition');
+if (colPosition) {
+  colPosition.addEventListener('change', function() {
+    document.getElementById('afterColGroup').style.display = this.value === 'after' ? '' : 'none';
+  });
+}
 </script>
 
 <%- include('../partials/footer') %>

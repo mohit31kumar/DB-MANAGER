@@ -2,9 +2,32 @@
 
 const mysql = require('mysql2/promise');
 const DbAdapter = require('./adapter');
+const {
+  mysqlColumnType,
+  normalizePagination,
+  validateCollation,
+  validateMysqlEngine,
+  validateMysqlExtra
+} = require('./validation');
 
 function quoteId(id) {
   return '`' + String(id).replace(/`/g, '``') + '`';
+}
+
+function mysqlPredicate(rowKey) {
+  const entries = Object.entries(rowKey || {});
+  if (entries.length === 0) throw new Error('A primary-key identity is required.');
+  return {
+    sql: entries.map(([column]) => `${quoteId(column)} <=> ?`).join(' AND '),
+    values: entries.map(([, value]) => value)
+  };
+}
+
+function mysqlDefaultClause(spec) {
+  if (spec.defaultNull === 'on' || spec.default === '') return '';
+  const value = String(spec.default);
+  if (/^(NULL|CURRENT_TIMESTAMP(?:\(\d\))?)$/i.test(value)) return ` DEFAULT ${value.toUpperCase()}`;
+  return ` DEFAULT ${mysql.escape(value)}`;
 }
 
 function getPoolConfig(config) {
@@ -30,9 +53,14 @@ function getPoolConfig(config) {
 }
 
 class MySqlAdapter extends DbAdapter {
-  constructor(config) {
+  constructor(config, options = {}) {
     super(config);
-    this.pool = mysql.createPool(getPoolConfig(config));
+    this.capabilities = Object.freeze({ ...this.capabilities, storageEngines: true, tableCollations: true });
+    this.pool = options.pool || mysql.createPool(getPoolConfig(config));
+  }
+
+  quoteIdentifier(value) {
+    return quoteId(value);
   }
 
   async close() {
@@ -86,15 +114,14 @@ class MySqlAdapter extends DbAdapter {
 
   async getPrimaryKeys(db, table) {
     const rows = await this.queryRaw(
-      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND CONSTRAINT_NAME = 'PRIMARY'`,
+      `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND CONSTRAINT_NAME = 'PRIMARY' ORDER BY ORDINAL_POSITION`,
       [db, table]
     );
     return rows.map((r) => r.COLUMN_NAME);
   }
 
   async getTableData(db, table, options = {}) {
-    const page = parseInt(options.page) || 1;
-    const perPage = parseInt(options.perPage) || 25;
+    const { page, perPage } = normalizePagination(options.page, options.perPage);
     const offset = (page - 1) * perPage;
     const sortCol = options.sortCol || null;
     const sortDir = options.sortDir === 'DESC' ? 'DESC' : 'ASC';
@@ -110,44 +137,53 @@ class MySqlAdapter extends DbAdapter {
     }
     query += ` LIMIT ? OFFSET ?`;
 
-    const rows = await this.queryRaw(query, [perPage, offset]);
-    const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+    const [rows, fields] = await this.pool.query(query, [perPage, offset]);
+    const columns = fields ? fields.map((field) => field.name) : rows.length > 0 ? Object.keys(rows[0]) : [];
 
     return { rows, columns, totalRows };
   }
 
-  async insertRow(db, table, values) {
+  async insertRow(db, table, values, executor = this.pool) {
     const columns = Object.keys(values);
+    if (columns.length === 0) {
+      await executor.query(`INSERT INTO ${quoteId(db)}.${quoteId(table)} () VALUES ()`);
+      return;
+    }
     const vals = Object.values(values);
     const fieldSql = columns.map((c) => quoteId(c)).join(', ');
     const placeholders = columns.map(() => '?').join(', ');
-    await this.queryRaw(
+    await executor.query(
       `INSERT INTO ${quoteId(db)}.${quoteId(table)} (${fieldSql}) VALUES (${placeholders})`,
       vals
     );
   }
 
-  async updateRow(db, table, idColumn, id, values) {
+  async updateRow(db, table, rowKey, values) {
     const columns = Object.keys(values);
     const vals = Object.values(values);
     const setSql = columns.map((c) => `${quoteId(c)} = ?`).join(', ');
+    const predicate = mysqlPredicate(rowKey);
+    await this.queryRaw(`UPDATE ${quoteId(db)}.${quoteId(table)} SET ${setSql} WHERE ${predicate.sql}`, [
+      ...vals,
+      ...predicate.values
+    ]);
+  }
+
+  async deleteRow(db, table, rowKey) {
+    const predicate = mysqlPredicate(rowKey);
     await this.queryRaw(
-      `UPDATE ${quoteId(db)}.${quoteId(table)} SET ${setSql} WHERE ${quoteId(idColumn)} = ?`,
-      [...vals, id]
+      `DELETE FROM ${quoteId(db)}.${quoteId(table)} WHERE ${predicate.sql}`,
+      predicate.values
     );
   }
 
-  async deleteRow(db, table, idColumn, id) {
-    await this.queryRaw(`DELETE FROM ${quoteId(db)}.${quoteId(table)} WHERE ${quoteId(idColumn)} = ?`, [id]);
-  }
-
-  async deleteMulti(db, table, idColumn, ids) {
-    const idList = Array.isArray(ids) ? ids : [ids];
-    if (idList.length === 0) return;
-    const placeholders = idList.map(() => '?').join(', ');
+  async deleteMulti(db, table, rowKeys) {
+    const identities = Array.isArray(rowKeys) ? rowKeys : [rowKeys];
+    if (identities.length === 0) return;
+    const predicates = identities.map(mysqlPredicate);
     await this.queryRaw(
-      `DELETE FROM ${quoteId(db)}.${quoteId(table)} WHERE ${quoteId(idColumn)} IN (${placeholders})`,
-      idList
+      `DELETE FROM ${quoteId(db)}.${quoteId(table)} WHERE ${predicates.map((item) => `(${item.sql})`).join(' OR ')}`,
+      predicates.flatMap((item) => item.values)
     );
   }
 
@@ -156,7 +192,7 @@ class MySqlAdapter extends DbAdapter {
   }
 
   async createDatabase(name, collation) {
-    const collateClause = collation ? ` COLLATE ${quoteId(collation)}` : '';
+    const collateClause = collation ? ` COLLATE ${validateCollation(collation)}` : '';
     await this.queryRaw(`CREATE DATABASE ${quoteId(name)}${collateClause}`);
   }
 
@@ -175,13 +211,15 @@ class MySqlAdapter extends DbAdapter {
   }
 
   async addColumn(db, table, spec) {
-    let colDef = `${quoteId(spec.name)} ${spec.type}`;
-    if (spec.length) colDef += `(${spec.length})`;
-    if (spec.nullable !== 'YES') colDef += ' NOT NULL';
-    if (spec.defaultNull !== 'on' && spec.default !== '') {
-      colDef += ` DEFAULT ${spec.default === 'NULL' ? 'NULL' : `'${String(spec.default).replace(/'/g, "''")}'`}`;
+    let colDef = `${quoteId(spec.name)} ${mysqlColumnType(spec.type, spec.length)}`;
+    let extra = validateMysqlExtra(spec.extra);
+    if (extra === 'UNSIGNED' || extra === 'UNSIGNED ZEROFILL') {
+      colDef += ` ${extra}`;
+      extra = '';
     }
-    if (spec.extra) colDef += ` ${spec.extra}`;
+    if (spec.nullable !== 'YES') colDef += ' NOT NULL';
+    colDef += mysqlDefaultClause(spec);
+    if (extra) colDef += ` ${extra}`;
     let position = '';
     if (spec.position === 'after' && spec.after) position = ` AFTER ${quoteId(spec.after)}`;
     else if (spec.position === 'first') position = ' FIRST';
@@ -193,13 +231,15 @@ class MySqlAdapter extends DbAdapter {
   }
 
   async modifyColumn(db, table, col, spec) {
-    let colDef = `${quoteId(spec.name)} ${spec.type}`;
-    if (spec.length) colDef += `(${spec.length})`;
-    if (spec.nullable !== 'YES') colDef += ' NOT NULL';
-    if (spec.defaultNull !== 'on' && spec.default !== '') {
-      colDef += ` DEFAULT ${spec.default === 'NULL' ? 'NULL' : `'${String(spec.default).replace(/'/g, "''")}'`}`;
+    let colDef = `${quoteId(spec.name)} ${mysqlColumnType(spec.type, spec.length)}`;
+    let extra = validateMysqlExtra(spec.extra);
+    if (extra === 'UNSIGNED' || extra === 'UNSIGNED ZEROFILL') {
+      colDef += ` ${extra}`;
+      extra = '';
     }
-    if (spec.extra) colDef += ` ${spec.extra}`;
+    if (spec.nullable !== 'YES') colDef += ' NOT NULL';
+    colDef += mysqlDefaultClause(spec);
+    if (extra) colDef += ` ${extra}`;
     let position = '';
     if (spec.position === 'after' && spec.after) position = ` AFTER ${quoteId(spec.after)}`;
     else if (spec.position === 'first') position = ' FIRST';
@@ -207,41 +247,68 @@ class MySqlAdapter extends DbAdapter {
   }
 
   async changeEngine(db, table, engine) {
-    await this.queryRaw(`ALTER TABLE ${quoteId(db)}.${quoteId(table)} ENGINE = ${engine}`);
+    await this.queryRaw(
+      `ALTER TABLE ${quoteId(db)}.${quoteId(table)} ENGINE = ${validateMysqlEngine(engine)}`
+    );
   }
 
   async changeCollation(db, table, collation) {
     await this.queryRaw(
-      `ALTER TABLE ${quoteId(db)}.${quoteId(table)} CONVERT TO CHARACTER SET utf8mb4 COLLATE ${collation}`
+      `ALTER TABLE ${quoteId(db)}.${quoteId(table)} CONVERT TO CHARACTER SET utf8mb4 COLLATE ${validateCollation(collation)}`
     );
   }
 
-  async runQuery(sql) {
-    const [rows, fields] = await this.pool.query(sql);
-    if (Array.isArray(rows)) {
-      const columns = rows.length > 0 ? Object.keys(rows[0]) : fields ? fields.map((f) => f.name) : [];
-      return { columns, rows, affectedRows: rows.length };
+  async runQuery(database, sql, params = []) {
+    const connection = await this.pool.getConnection();
+    try {
+      if (database) await connection.query(`USE ${quoteId(database)}`);
+      const [rows, fields] = await connection.query(sql, params);
+      if (Array.isArray(rows)) {
+        const columns = fields
+          ? fields.map((field) => field.name)
+          : rows.length > 0
+            ? Object.keys(rows[0])
+            : [];
+        return { columns, rows, affectedRows: rows.length };
+      }
+      return {
+        columns: [],
+        rows: [],
+        affectedRows: rows.affectedRows,
+        message: `Query OK. ${rows.affectedRows} row(s) affected.`
+      };
+    } finally {
+      connection.release();
     }
-    return {
-      columns: [],
-      rows: [],
-      affectedRows: rows.affectedRows,
-      message: `Query OK. ${rows.affectedRows} row(s) affected.`
-    };
   }
 
-  async getRowById(db, table, idColumn, id) {
+  async withTransaction(database, work) {
+    const connection = await this.pool.getConnection();
+    try {
+      if (database) await connection.query(`USE ${quoteId(database)}`);
+      await connection.beginTransaction();
+      const result = await work(connection);
+      await connection.commit();
+      return result;
+    } catch (err) {
+      await connection.rollback().catch(() => {});
+      throw err;
+    } finally {
+      connection.release();
+    }
+  }
+
+  async getRowByKey(db, table, rowKey) {
+    const predicate = mysqlPredicate(rowKey);
     const rows = await this.queryRaw(
-      `SELECT * FROM ${quoteId(db)}.${quoteId(table)} WHERE ${quoteId(idColumn)} = ?`,
-      [id]
+      `SELECT * FROM ${quoteId(db)}.${quoteId(table)} WHERE ${predicate.sql}`,
+      predicate.values
     );
     return rows[0] || null;
   }
 
   escapeValue(val) {
-    if (val === null) return 'NULL';
-    if (typeof val === 'number') return val;
-    return "'" + String(val).replace(/'/g, "\\'") + "'";
+    return mysql.escape(val);
   }
 
   async exportTable(db, table, options = {}) {

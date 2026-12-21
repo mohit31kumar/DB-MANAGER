@@ -1,10 +1,16 @@
 -- DB Manager internal database bootstrap schema
--- Runtime upgrades are applied idempotently by store.ensureSchema().
+-- Runtime upgrades are applied once by the versioned internal migration runner.
 
 CREATE DATABASE IF NOT EXISTS `db_manager`
   CHARACTER SET utf8mb4
   COLLATE utf8mb4_unicode_ci;
 USE `db_manager`;
+
+CREATE TABLE IF NOT EXISTS `internal_schema_migrations` (
+  `id` varchar(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `applied_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `users` (
   `id` int NOT NULL AUTO_INCREMENT,

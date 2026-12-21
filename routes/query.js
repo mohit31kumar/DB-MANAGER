@@ -37,12 +37,8 @@ router.post('/execute', async (req, res) => {
   }
 
   try {
-    if (database && req.connConfig && req.connConfig.db_type === 'mysql') {
-      await req.adapter.runQuery(`USE \`${database.replace(/`/g, '``')}\``);
-    }
-
     const startTime = Date.now();
-    const result = await req.adapter.runQuery(sqlQuery);
+    const result = await req.adapter.runQuery(database || null, sqlQuery);
     const elapsed = Date.now() - startTime;
 
     res.json({
@@ -76,17 +72,14 @@ router.post('/export', async (req, res) => {
   if (!sqlQuery) return res.status(400).send('No query provided.');
 
   try {
-    if (database && req.connConfig && req.connConfig.db_type === 'mysql') {
-      await req.adapter.runQuery(`USE \`${database.replace(/`/g, '``')}\``);
-    }
-    const result = await req.adapter.runQuery(sqlQuery);
+    const result = await req.adapter.runQuery(database || null, sqlQuery);
 
     if (!result.rows || result.rows.length === 0) {
       return res.status(404).send('No data to export.');
     }
 
     const columns = result.columns;
-    const quoteId = req.adapter.quoteId.bind(req.adapter);
+    const quoteId = req.adapter.quoteIdentifier.bind(req.adapter);
     const escapeValue = req.adapter.escapeValue.bind(req.adapter);
 
     if (exportFormat === 'csv') {

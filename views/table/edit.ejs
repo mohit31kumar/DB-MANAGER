@@ -19,7 +19,7 @@
       <div class="alert alert-danger"><%= error %></div>
     <% } %>
 
-    <form method="POST" action="/table/<%= db %>/<%= table %>/edit/<%= encodeURIComponent(row[idColumn]) %>">
+    <form method="POST" action="/table/<%= db %>/<%= table %>/edit/<%= rowKey %>">
       <div class="table-responsive">
         <table class="table table-bordered">
           <thead class="table-dark">

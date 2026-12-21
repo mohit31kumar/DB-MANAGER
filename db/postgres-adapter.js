@@ -2,6 +2,7 @@
 
 const { Pool } = require('pg');
 const DbAdapter = require('./adapter');
+const { normalizePagination, postgresColumnType } = require('./validation');
 
 function quoteId(id) {
   return '"' + String(id).replace(/"/g, '""') + '"';
@@ -11,6 +12,27 @@ function toPgPlaceholders(n) {
   const out = [];
   for (let i = 1; i <= n; i++) out.push('$' + i);
   return out;
+}
+
+function postgresPredicate(rowKey, startIndex = 1) {
+  const entries = Object.entries(rowKey || {});
+  if (entries.length === 0) throw new Error('A primary-key identity is required.');
+  return {
+    sql: entries
+      .map(([column], index) => `${quoteId(column)} IS NOT DISTINCT FROM $${startIndex + index}`)
+      .join(' AND '),
+    values: entries.map(([, value]) => value),
+    nextIndex: startIndex + entries.length
+  };
+}
+
+function postgresDefaultClause(adapter, spec) {
+  if (spec.defaultNull === 'on' || spec.default === '') return '';
+  const value = String(spec.default);
+  if (/^(NULL|CURRENT_TIMESTAMP(?:\(\d\))?|CURRENT_DATE|CURRENT_TIME(?:\(\d\))?)$/i.test(value)) {
+    return ` DEFAULT ${value.toUpperCase()}`;
+  }
+  return ` DEFAULT ${adapter.escapeValue(value)}`;
 }
 
 function getPoolConfig(config) {
@@ -31,21 +53,48 @@ function getPoolConfig(config) {
 }
 
 function normalizeType(col) {
-  let type = col.data_type || col.type || 'text';
+  const rawType = String(col.data_type || col.type || 'text').toLowerCase();
+  const aliases = {
+    'character varying': 'VARCHAR',
+    character: 'CHAR',
+    integer: 'INT',
+    bigint: 'BIGINT',
+    smallint: 'SMALLINT',
+    real: 'FLOAT',
+    'double precision': 'DOUBLE',
+    numeric: 'DECIMAL',
+    decimal: 'DECIMAL',
+    bytea: 'BLOB',
+    date: 'DATE',
+    'timestamp without time zone': 'TIMESTAMP',
+    'timestamp with time zone': 'TIMESTAMP',
+    'time without time zone': 'TIME',
+    'time with time zone': 'TIME',
+    boolean: 'BOOLEAN',
+    json: 'JSON',
+    jsonb: 'JSON',
+    text: 'TEXT'
+  };
+  let type = aliases[rawType] || rawType.toUpperCase();
   if (col.character_maximum_length) {
     type += `(${col.character_maximum_length})`;
   } else if (col.numeric_precision !== null && col.numeric_precision !== undefined) {
-    type += `(${col.numeric_precision})`;
+    type += `(${col.numeric_precision}${col.numeric_scale !== null && col.numeric_scale !== undefined ? `,${col.numeric_scale}` : ''})`;
   }
   return type;
 }
 
 class PostgresAdapter extends DbAdapter {
-  constructor(config) {
+  constructor(config, options = {}) {
     super(config);
     this.database = config.database_name || config.database || 'postgres';
     this.pools = {};
-    this.pools[this.database] = new Pool(getPoolConfig(config));
+    this.poolFactory = options.poolFactory || ((poolConfig) => new Pool(poolConfig));
+    this.pools[this.database] = options.pool || this.poolFactory(getPoolConfig(config));
+  }
+
+  quoteIdentifier(value) {
+    return quoteId(value);
   }
 
   poolFor(db) {
@@ -53,7 +102,7 @@ class PostgresAdapter extends DbAdapter {
     if (this.pools[name]) return this.pools[name];
     const poolConfig = getPoolConfig(this.config);
     poolConfig.database = name;
-    this.pools[name] = new Pool(poolConfig);
+    this.pools[name] = this.poolFactory(poolConfig);
     return this.pools[name];
   }
 
@@ -96,7 +145,7 @@ class PostgresAdapter extends DbAdapter {
   async getTableStructure(db, table) {
     const columns = await this.queryRawOn(
       db,
-      `SELECT column_name AS field, data_type AS type, is_nullable AS is_nullable, column_default AS column_default, character_maximum_length, numeric_precision FROM information_schema.columns WHERE table_catalog = $1::text AND table_schema = current_schema() AND table_name = $2::text ORDER BY ordinal_position`,
+      `SELECT column_name AS field, data_type AS type, is_nullable AS is_nullable, column_default AS column_default, character_maximum_length, numeric_precision, numeric_scale FROM information_schema.columns WHERE table_catalog = $1::text AND table_schema = current_schema() AND table_name = $2::text ORDER BY ordinal_position`,
       [db, table]
     );
 
@@ -130,7 +179,7 @@ class PostgresAdapter extends DbAdapter {
   async getTableCreateSQL(db, table) {
     const columns = await this.queryRawOn(
       db,
-      `SELECT column_name AS field, data_type AS type, is_nullable AS is_nullable, column_default AS column_default, character_maximum_length, numeric_precision FROM information_schema.columns WHERE table_catalog = $1::text AND table_schema = current_schema() AND table_name = $2::text ORDER BY ordinal_position`,
+      `SELECT column_name AS field, data_type AS type, is_nullable AS is_nullable, column_default AS column_default, character_maximum_length, numeric_precision, numeric_scale FROM information_schema.columns WHERE table_catalog = $1::text AND table_schema = current_schema() AND table_name = $2::text ORDER BY ordinal_position`,
       [db, table]
     );
     if (columns.length === 0) return '';
@@ -153,15 +202,22 @@ class PostgresAdapter extends DbAdapter {
   async getPrimaryKeys(db, table) {
     const rows = await this.queryRawOn(
       db,
-      `SELECT a.attname AS column_name FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY(ix.indkey) WHERE t.relname = $1::text AND ix.indisprimary AND t.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())`,
+      `SELECT a.attname AS column_name
+       FROM pg_index ix
+       JOIN pg_class t ON t.oid = ix.indrelid
+       JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS key_columns(attnum, position) ON true
+       JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = key_columns.attnum
+       WHERE t.relname = $1::text
+         AND ix.indisprimary
+         AND t.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())
+       ORDER BY key_columns.position`,
       [table]
     );
     return rows.map((r) => r.column_name);
   }
 
   async getTableData(db, table, options = {}) {
-    const page = parseInt(options.page) || 1;
-    const perPage = parseInt(options.perPage) || 25;
+    const { page, perPage } = normalizePagination(options.page, options.perPage);
     const offset = (page - 1) * perPage;
     const sortCol = options.sortCol || null;
     const sortDir = options.sortDir === 'DESC' ? 'DESC' : 'ASC';
@@ -175,49 +231,59 @@ class PostgresAdapter extends DbAdapter {
     }
     query += ` LIMIT $1 OFFSET $2`;
 
-    const rows = await this.queryRawOn(db, query, [perPage, offset]);
-    const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+    const result = await this.poolFor(db).query(query, [perPage, offset]);
+    const rows = result.rows;
+    const columns = result.fields
+      ? result.fields.map((field) => field.name)
+      : rows.length > 0
+        ? Object.keys(rows[0])
+        : [];
 
     return { rows, columns, totalRows };
   }
 
-  async insertRow(db, table, values) {
-    const filtered = {};
-    for (const [k, v] of Object.entries(values)) {
-      if (v !== null && v !== undefined) filtered[k] = v;
-    }
+  async insertRow(db, table, values, executor = this.poolFor(db)) {
+    const filtered = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined));
     const columns = Object.keys(filtered);
+    if (columns.length === 0) {
+      await executor.query(`INSERT INTO ${quoteId(table)} DEFAULT VALUES`);
+      return;
+    }
     const vals = Object.values(filtered);
     const fieldSql = columns.map((c) => quoteId(c)).join(', ');
     const placeholders = toPgPlaceholders(columns.length).join(', ');
-    await this.queryRawOn(db, `INSERT INTO ${quoteId(table)} (${fieldSql}) VALUES (${placeholders})`, vals);
+    await executor.query(`INSERT INTO ${quoteId(table)} (${fieldSql}) VALUES (${placeholders})`, vals);
   }
 
-  async updateRow(db, table, idColumn, id, values) {
+  async updateRow(db, table, rowKey, values) {
     const columns = Object.keys(values);
     const vals = Object.values(values);
     const setSql = columns.map((c, i) => `${quoteId(c)} = $${i + 1}`).join(', ');
-    const paramIdx = columns.length + 1;
-    await this.queryRawOn(
-      db,
-      `UPDATE ${quoteId(table)} SET ${setSql} WHERE ${quoteId(idColumn)} = $${paramIdx}`,
-      [...vals, id]
-    );
+    const predicate = postgresPredicate(rowKey, columns.length + 1);
+    await this.queryRawOn(db, `UPDATE ${quoteId(table)} SET ${setSql} WHERE ${predicate.sql}`, [
+      ...vals,
+      ...predicate.values
+    ]);
   }
 
-  async deleteRow(db, table, idColumn, id) {
-    await this.queryRawOn(db, `DELETE FROM ${quoteId(table)} WHERE ${quoteId(idColumn)} = $1`, [id]);
+  async deleteRow(db, table, rowKey) {
+    const predicate = postgresPredicate(rowKey);
+    await this.queryRawOn(db, `DELETE FROM ${quoteId(table)} WHERE ${predicate.sql}`, predicate.values);
   }
 
-  async deleteMulti(db, table, idColumn, ids) {
-    const idList = Array.isArray(ids) ? ids : [ids];
-    if (idList.length === 0) return;
-    const placeholders = toPgPlaceholders(idList.length).join(', ');
-    await this.queryRawOn(
-      db,
-      `DELETE FROM ${quoteId(table)} WHERE ${quoteId(idColumn)} IN (${placeholders})`,
-      idList
-    );
+  async deleteMulti(db, table, rowKeys) {
+    const identities = Array.isArray(rowKeys) ? rowKeys : [rowKeys];
+    if (identities.length === 0) return;
+    const predicates = [];
+    const values = [];
+    let nextIndex = 1;
+    for (const identity of identities) {
+      const predicate = postgresPredicate(identity, nextIndex);
+      predicates.push(`(${predicate.sql})`);
+      values.push(...predicate.values);
+      nextIndex = predicate.nextIndex;
+    }
+    await this.queryRawOn(db, `DELETE FROM ${quoteId(table)} WHERE ${predicates.join(' OR ')}`, values);
   }
 
   async truncate(db, table) {
@@ -241,13 +307,10 @@ class PostgresAdapter extends DbAdapter {
   }
 
   async addColumn(db, table, spec) {
-    let colDef = `${quoteId(spec.name)} ${spec.type}`;
-    if (spec.length) colDef += `(${spec.length})`;
+    let colDef = `${quoteId(spec.name)} ${postgresColumnType(spec.type, spec.length)}`;
     if (spec.nullable !== 'YES') colDef += ' NOT NULL';
-    if (spec.defaultNull !== 'on' && spec.default !== '') {
-      colDef += ` DEFAULT ${spec.default === 'NULL' ? 'NULL' : `'${String(spec.default).replace(/'/g, "''")}'`}`;
-    }
-    if (spec.extra) colDef += ` ${spec.extra}`;
+    colDef += postgresDefaultClause(this, spec);
+    if (spec.extra) throw new Error('MySQL column modifiers are not supported by PostgreSQL.');
     await this.queryRawOn(db, `ALTER TABLE ${quoteId(table)} ADD COLUMN ${colDef}`);
   }
 
@@ -256,16 +319,34 @@ class PostgresAdapter extends DbAdapter {
   }
 
   async modifyColumn(db, table, col, spec) {
-    let colDef = `${quoteId(spec.name)} TYPE ${spec.type}`;
-    if (spec.length) colDef += `(${spec.length})`;
-    if (spec.nullable !== 'YES') colDef += ' NOT NULL';
-    else colDef += ' NULL';
-    if (spec.defaultNull !== 'on' && spec.default !== '') {
-      colDef += ` DEFAULT ${spec.default === 'NULL' ? 'NULL' : `'${String(spec.default).replace(/'/g, "''")}'`}`;
-    } else {
-      colDef += ' DEFAULT NULL';
-    }
-    await this.queryRawOn(db, `ALTER TABLE ${quoteId(table)} ALTER COLUMN ${quoteId(col)} ${colDef}`);
+    if (spec.extra) throw new Error('MySQL column modifiers are not supported by PostgreSQL.');
+    const columnType = postgresColumnType(spec.type, spec.length);
+    await this.withTransaction(db, async (client) => {
+      let activeColumn = col;
+      if (spec.name && spec.name !== col) {
+        await client.query(
+          `ALTER TABLE ${quoteId(table)} RENAME COLUMN ${quoteId(col)} TO ${quoteId(spec.name)}`
+        );
+        activeColumn = spec.name;
+      }
+      await client.query(
+        `ALTER TABLE ${quoteId(table)} ALTER COLUMN ${quoteId(activeColumn)} TYPE ${columnType}`
+      );
+      await client.query(
+        `ALTER TABLE ${quoteId(table)} ALTER COLUMN ${quoteId(activeColumn)} ${
+          spec.nullable === 'YES' ? 'DROP' : 'SET'
+        } NOT NULL`
+      );
+      if (spec.defaultNull === 'on' || spec.default === '') {
+        await client.query(
+          `ALTER TABLE ${quoteId(table)} ALTER COLUMN ${quoteId(activeColumn)} DROP DEFAULT`
+        );
+      } else {
+        await client.query(
+          `ALTER TABLE ${quoteId(table)} ALTER COLUMN ${quoteId(activeColumn)} SET${postgresDefaultClause(this, spec)}`
+        );
+      }
+    });
   }
 
   async changeEngine(_db, _table, _engine) {
@@ -276,25 +357,45 @@ class PostgresAdapter extends DbAdapter {
     throw new Error('Table collation changes are not supported by PostgreSQL.');
   }
 
-  async runQuery(sql) {
-    const res = await this.poolFor(this.database).query(sql);
+  async runQuery(database, sql, params = []) {
+    const res = await this.poolFor(database || this.database).query(sql, params);
     const rows = res.rows;
     const columns = rows.length > 0 ? Object.keys(rows[0]) : res.fields ? res.fields.map((f) => f.name) : [];
     return { columns, rows, affectedRows: res.rowCount };
   }
 
-  async getRowById(db, table, idColumn, id) {
+  async withTransaction(database, work) {
+    const client = await this.poolFor(database || this.database).connect();
+    try {
+      await client.query('BEGIN');
+      const result = await work(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async getRowByKey(db, table, rowKey) {
+    const predicate = postgresPredicate(rowKey);
     const rows = await this.queryRawOn(
       db,
-      `SELECT * FROM ${quoteId(table)} WHERE ${quoteId(idColumn)} = $1`,
-      [id]
+      `SELECT * FROM ${quoteId(table)} WHERE ${predicate.sql}`,
+      predicate.values
     );
     return rows[0] || null;
   }
 
   escapeValue(val) {
     if (val === null) return 'NULL';
-    if (typeof val === 'number') return val;
+    if (typeof val === 'number' || typeof val === 'bigint') return String(val);
+    if (typeof val === 'boolean') return val ? 'TRUE' : 'FALSE';
+    if (Buffer.isBuffer(val)) return `decode('${val.toString('hex')}', 'hex')`;
+    if (val instanceof Date) return `'${val.toISOString().replace(/'/g, "''")}'`;
+    if (typeof val === 'object') return `'${JSON.stringify(val).replace(/'/g, "''")}'::jsonb`;
     return "'" + String(val).replace(/'/g, "''") + "'";
   }
 

@@ -66,6 +66,7 @@
             <label for="dbName" class="form-label">Database Name</label>
             <input type="text" class="form-control" id="dbName" name="name" required pattern="[a-zA-Z0-9_]+" title="Letters, numbers, and underscores only">
           </div>
+          <% if (dbType === 'mysql') { %>
           <div class="mb-3">
             <label for="collation" class="form-label">Collation (optional)</label>
             <select class="form-select" id="collation" name="collation">
@@ -76,6 +77,7 @@
               <option value="latin1_swedish_ci">latin1_swedish_ci</option>
             </select>
           </div>
+          <% } %>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>

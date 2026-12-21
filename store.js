@@ -2,6 +2,7 @@ const mysql = require('mysql2/promise');
 const bcrypt = require('bcrypt');
 const fs = require('fs');
 const path = require('path');
+const { runInternalMigrations } = require('./infrastructure/internal-migrations');
 
 const INTERNAL_DB_HOST = process.env.INTERNAL_DB_HOST || 'localhost';
 const INTERNAL_DB_PORT = parseInt(process.env.INTERNAL_DB_PORT || '3306', 10);
@@ -265,7 +266,12 @@ async function initialize(options = {}) {
   if (!credentialCrypto) {
     throw new Error('Credential encryption must be configured before initializing the store.');
   }
-  await ensureSchema();
+  await runInternalMigrations(pool, [
+    {
+      id: '2026-12-21-phase-01-schema-baseline',
+      up: ensureSchema
+    }
+  ]);
   await migrateFromSqliteIfNeeded();
   await migrateConnectionCredentials();
   await pool.query('DELETE FROM app_sessions WHERE expires_at <= NOW()');

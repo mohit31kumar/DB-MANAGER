@@ -20,4 +20,5 @@ test('bootstrap schema creates users before dependent tables', () => {
   assert.match(schema, /CREATE TABLE IF NOT EXISTS `app_sessions`/);
   assert.match(schema, /COLLATE ascii_bin/);
   assert.match(schema, /CREATE TABLE IF NOT EXISTS `auth_lockouts`/);
+  assert.match(schema, /CREATE TABLE IF NOT EXISTS `internal_schema_migrations`/);
 });

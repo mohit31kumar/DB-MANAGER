@@ -60,11 +60,8 @@ router.post('/sql', upload.single('sqlfile'), async (req, res) => {
       });
     }
 
+    const database = req.body.database || null;
     const disableFK = req.body.disableFK === '1' && req.connConfig && req.connConfig.db_type === 'mysql';
-
-    if (disableFK) {
-      await req.adapter.runQuery('SET FOREIGN_KEY_CHECKS = 0');
-    }
 
     const sql = req.file.buffer.toString('utf8');
     const statements = sql
@@ -75,18 +72,21 @@ router.post('/sql', upload.single('sqlfile'), async (req, res) => {
     let executed = 0;
     const errors = [];
 
-    for (const stmt of statements) {
+    await req.adapter.withTransaction(database, async (client) => {
+      if (disableFK) await client.query('SET FOREIGN_KEY_CHECKS = 0');
       try {
-        await req.adapter.runQuery(stmt);
-        executed++;
-      } catch (err) {
-        errors.push({ statement: stmt.substring(0, 100), error: err.message });
+        for (const stmt of statements) {
+          try {
+            await client.query(stmt);
+            executed++;
+          } catch (err) {
+            errors.push({ statement: stmt.substring(0, 100), error: err.message });
+          }
+        }
+      } finally {
+        if (disableFK) await client.query('SET FOREIGN_KEY_CHECKS = 1').catch(() => {});
       }
-    }
-
-    if (disableFK) {
-      await req.adapter.runQuery('SET FOREIGN_KEY_CHECKS = 1').catch(() => {});
-    }
+    });
 
     const errorMsg =
       errors.length > 0
@@ -102,9 +102,6 @@ router.post('/sql', upload.single('sqlfile'), async (req, res) => {
       dbType: req.connConfig ? req.connConfig.db_type : null
     });
   } catch (err) {
-    if (req.connConfig && req.connConfig.db_type === 'mysql') {
-      await req.adapter.runQuery('SET FOREIGN_KEY_CHECKS = 1').catch(() => {});
-    }
     const databases = await getDatabasesList(req.adapter).catch(() => []);
     res.render('import', {
       user: req.session.user,
@@ -143,14 +140,9 @@ router.post('/csv', upload.single('csvfile'), async (req, res) => {
       });
     }
 
-    if (disableFK) {
-      await req.adapter.runQuery('SET FOREIGN_KEY_CHECKS = 0');
-    }
-
     const csv = req.file.buffer.toString('utf8');
     const lines = csv.split('\n').filter((l) => l.trim().length > 0);
     if (lines.length < 2) {
-      if (disableFK) await req.adapter.runQuery('SET FOREIGN_KEY_CHECKS = 1');
       return res.render('import', {
         user: req.session.user,
         databases,
@@ -166,23 +158,26 @@ router.post('/csv', upload.single('csvfile'), async (req, res) => {
     let inserted = 0;
     const errors = [];
 
-    for (let i = 1; i < lines.length; i++) {
+    await req.adapter.withTransaction(database, async (client) => {
+      if (disableFK) await client.query('SET FOREIGN_KEY_CHECKS = 0');
       try {
-        const valuesArr = parseCSVLine(lines[i], delimiter);
-        const values = {};
-        headers.forEach((h, idx) => {
-          values[h] = idx < valuesArr.length ? valuesArr[idx] : null;
-        });
-        await req.adapter.insertRow(database, table, values);
-        inserted++;
-      } catch (err) {
-        errors.push({ line: i + 1, error: err.message });
+        for (let i = 1; i < lines.length; i++) {
+          try {
+            const valuesArr = parseCSVLine(lines[i], delimiter);
+            const values = {};
+            headers.forEach((h, idx) => {
+              values[h] = idx < valuesArr.length ? valuesArr[idx] : null;
+            });
+            await req.adapter.insertRow(database, table, values, client);
+            inserted++;
+          } catch (err) {
+            errors.push({ line: i + 1, error: err.message });
+          }
+        }
+      } finally {
+        if (disableFK) await client.query('SET FOREIGN_KEY_CHECKS = 1').catch(() => {});
       }
-    }
-
-    if (disableFK) {
-      await req.adapter.runQuery('SET FOREIGN_KEY_CHECKS = 1');
-    }
+    });
 
     const errorMsg = errors.length > 0 ? `${inserted} row(s) inserted. ${errors.length} error(s).` : null;
     const successMsg = errors.length === 0 ? `${inserted} row(s) inserted successfully into ${table}.` : null;
@@ -195,9 +190,6 @@ router.post('/csv', upload.single('csvfile'), async (req, res) => {
       dbType: req.connConfig ? req.connConfig.db_type : null
     });
   } catch (err) {
-    if (req.connConfig && req.connConfig.db_type === 'mysql') {
-      await req.adapter.runQuery('SET FOREIGN_KEY_CHECKS = 1').catch(() => {});
-    }
     const databases = await getDatabasesList(req.adapter).catch(() => []);
     res.render('import', {
       user: req.session.user,

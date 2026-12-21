@@ -32,19 +32,23 @@
 
     <p class="text-muted">Page <%= page %> of <%= totalPages %> (<%= totalRows %> rows)</p>
 
-    <% if (rows.length > 0 && idColumn) { %>
+    <% if (rows.length > 0) { %>
     <form method="POST" action="/table/<%= db %>/<%= table %>/delete-multi" id="bulkForm">
+      <% if (primaryKeys.length > 0) { %>
       <div id="bulkActions" class="mb-2 d-none">
-        <button type="submit" class="btn btn-danger btn-sm" onclick="return confirm('Delete selected rows?')">
+        <button type="submit" class="btn btn-danger btn-sm">
           <i class="bi bi-trash"></i> Delete Selected (<span id="selectedCount">0</span>)
         </button>
       </div>
+      <% } else { %>
+        <div class="alert alert-warning py-2">This table has no primary key. Row editing and deletion are disabled to prevent ambiguous updates.</div>
+      <% } %>
 
       <div class="table-responsive">
         <table class="table table-bordered table-striped table-sm browse-table">
           <thead class="table-dark">
             <tr>
-              <th class="col-check"><input type="checkbox" id="selectAll"></th>
+              <% if (primaryKeys.length > 0) { %><th class="col-check"><input type="checkbox" id="selectAll"></th><% } %>
               <% columns.forEach(col => { %>
                 <th>
                   <a href="/table/<%= db %>/<%= table %>/browse?page=<%= page %>&perPage=<%= perPage %>&sort=<%= col %>&dir=<%= sortCol === col && sortDir === 'ASC' ? 'DESC' : 'ASC' %>" class="text-white text-decoration-none">
@@ -55,24 +59,22 @@
                   </a>
                 </th>
               <% }) %>
-              <th class="col-actions">Actions</th>
+              <% if (primaryKeys.length > 0) { %><th class="col-actions">Actions</th><% } %>
             </tr>
           </thead>
           <tbody>
-            <% rows.forEach(row => { %>
+            <% rows.forEach((row, rowIndex) => { %>
               <tr>
-                <td class="col-check"><input type="checkbox" name="ids" value="<%= row[idColumn] %>" class="row-check"></td>
+                <% if (primaryKeys.length > 0) { %><td class="col-check"><input type="checkbox" name="ids" value="<%= rowKeys[rowIndex] %>" class="row-check"></td><% } %>
                 <% columns.forEach(col => { %>
                   <td class="cell-overflow" title="<%= row[col] %>"><%= row[col] === null ? '<NULL>' : row[col] %></td>
                 <% }) %>
-                <td class="col-actions">
+                <% if (primaryKeys.length > 0) { %><td class="col-actions">
                   <div class="btn-group btn-group-sm">
-                    <a href="/table/<%= db %>/<%= table %>/edit/<%= encodeURIComponent(row[idColumn]) %>" class="btn btn-outline-primary" title="Edit"><i class="bi bi-pencil"></i></a>
-                    <form method="POST" action="/table/<%= db %>/<%= table %>/delete/<%= encodeURIComponent(row[idColumn]) %>" class="d-inline" onsubmit="return confirm('Delete this row?')">
-                      <button type="submit" class="btn btn-outline-danger" title="Delete"><i class="bi bi-trash"></i></button>
-                    </form>
+                    <a href="/table/<%= db %>/<%= table %>/edit/<%= rowKeys[rowIndex] %>" class="btn btn-outline-primary" title="Edit"><i class="bi bi-pencil"></i></a>
+                    <button type="submit" formmethod="POST" formaction="/table/<%= db %>/<%= table %>/delete/<%= rowKeys[rowIndex] %>" class="btn btn-outline-danger" title="Delete" onclick="return confirm('Delete this row?')"><i class="bi bi-trash"></i></button>
                   </div>
-                </td>
+                </td><% } %>
               </tr>
             <% }) %>
           </tbody>
@@ -134,6 +136,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
   if (bulkForm) {
     bulkForm.addEventListener('submit', function(e) {
+      if (e.submitter && !e.submitter.formAction.endsWith('/delete-multi')) return;
       if (!confirm('Delete selected rows?')) {
         e.preventDefault();
       }

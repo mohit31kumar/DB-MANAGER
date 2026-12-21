@@ -44,8 +44,10 @@
             <option value="TIME">TIME</option>
             <option value="YEAR">YEAR</option>
             <option value="BOOLEAN">BOOLEAN</option>
+            <% if (dbType === 'mysql') { %>
             <option value="ENUM">ENUM</option>
             <option value="SET">SET</option>
+            <% } %>
             <option value="JSON">JSON</option>
           </select>
         </div>
@@ -53,6 +55,7 @@
           <label class="form-label">Length</label>
           <input type="text" class="form-control" name="col_length" placeholder="e.g. 255">
         </div>
+        <% if (dbType === 'mysql') { %>
         <div class="col-md-3">
           <label class="form-label">Extra</label>
           <select class="form-select" name="col_extra">
@@ -63,6 +66,7 @@
             <option value="ON UPDATE CURRENT_TIMESTAMP">ON UPDATE CURRENT_TIMESTAMP</option>
           </select>
         </div>
+        <% } %>
         <div class="col-md-3">
           <label class="form-label">Allow NULL</label>
           <select class="form-select" name="col_null">
@@ -81,6 +85,7 @@
             <label class="form-check-label" for="defaultNull">Default NULL</label>
           </div>
         </div>
+        <% if (dbType === 'mysql') { %>
         <div class="col-md-3">
           <label class="form-label">Position</label>
           <select class="form-select" name="col_position" id="colPosition">
@@ -97,6 +102,7 @@
             <% }) %>
           </select>
         </div>
+        <% } %>
       </div>
       <div class="mt-4">
         <button type="submit" class="btn btn-primary"><i class="bi bi-plus"></i> Add Column</button>
@@ -107,9 +113,12 @@
 </div>
 
 <script>
-document.getElementById('colPosition').addEventListener('change', function() {
-  document.getElementById('afterColGroup').style.display = this.value === 'after' ? '' : 'none';
-});
+const colPosition = document.getElementById('colPosition');
+if (colPosition) {
+  colPosition.addEventListener('change', function() {
+    document.getElementById('afterColGroup').style.display = this.value === 'after' ? '' : 'none';
+  });
+}
 </script>
 
 <%- include('../partials/footer') %>

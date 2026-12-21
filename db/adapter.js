@@ -4,6 +4,14 @@ class DbAdapter {
   constructor(config) {
     this.config = config;
     this.closed = false;
+    this.contractVersion = 2;
+    this.capabilities = Object.freeze({
+      databaseSelection: true,
+      compositePrimaryKeys: true,
+      transactions: true,
+      storageEngines: false,
+      tableCollations: false
+    });
   }
 
   async close() {
@@ -42,15 +50,15 @@ class DbAdapter {
     throw new Error('insertRow not implemented');
   }
 
-  async updateRow(db, table, idColumn, id, values) {
+  async updateRow(db, table, rowKey, values) {
     throw new Error('updateRow not implemented');
   }
 
-  async deleteRow(db, table, idColumn, id) {
+  async deleteRow(db, table, rowKey) {
     throw new Error('deleteRow not implemented');
   }
 
-  async deleteMulti(db, table, idColumn, ids) {
+  async deleteMulti(db, table, rowKeys) {
     throw new Error('deleteMulti not implemented');
   }
 
@@ -94,8 +102,20 @@ class DbAdapter {
     throw new Error('changeCollation not implemented');
   }
 
-  async runQuery(sql) {
+  async runQuery(database, sql, params) {
     throw new Error('runQuery not implemented');
+  }
+
+  async withTransaction(database, work) {
+    throw new Error('withTransaction not implemented');
+  }
+
+  quoteIdentifier(_value) {
+    throw new Error('quoteIdentifier not implemented');
+  }
+
+  escapeValue(_value) {
+    throw new Error('escapeValue not implemented');
   }
 
   async exportTable(db, table, options) {
@@ -110,8 +130,8 @@ class DbAdapter {
     throw new Error('getServerInfo not implemented');
   }
 
-  async getRowById(db, table, idColumn, id) {
-    throw new Error('getRowById not implemented');
+  async getRowByKey(db, table, rowKey) {
+    throw new Error('getRowByKey not implemented');
   }
 }
 

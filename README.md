@@ -78,7 +78,7 @@ _Import SQL dumps and CSV files, export results in multiple formats._
 
 - View table structure (columns, indexes, CREATE TABLE SQL)
 - Add, modify, drop columns with full type configuration
-- Change table engine (InnoDB, MyISAM, MEMORY)
+- Change table engine through a validated allowlist (InnoDB, MyISAM, MEMORY, ARCHIVE, CSV)
 - Change table collation
 - Rename tables
 - Drop tables with confirmation
@@ -90,6 +90,7 @@ _Import SQL dumps and CSV files, export results in multiple formats._
 - Insert new rows with type-appropriate forms
 - Edit existing rows with pre-filled forms
 - Delete single or multiple rows
+- Safely address rows with single or composite primary keys
 - NULL value toggle for nullable columns
 
 ### SQL Query Editor
@@ -292,7 +293,10 @@ db-manager/
 │   ├── adapter.js         # Common adapter interface
 │   ├── index.js           # Adapter factory, connection pools, testConnection
 │   ├── mysql-adapter.js   # MySQL/MariaDB implementation
-│   └── postgres-adapter.js # PostgreSQL implementation
+│   ├── postgres-adapter.js # PostgreSQL implementation
+│   ├── row-key.js         # Composite and typed row identities
+│   └── validation.js      # Database-option allowlists and normalization
+├── infrastructure/        # Internal schema migration runner
 ├── store.js               # MySQL store (users, connections, saved queries)
 ├── security/              # Outbound database target policy
 ├── services/              # Email delivery and verification services
@@ -326,6 +330,8 @@ db-manager/
 
 Existing plaintext credentials are encrypted automatically during the Phase 1 startup migration.
 Existing saved connections without TLS remain blocked until they are edited and saved with TLS.
+Internal application-schema upgrades are recorded in `internal_schema_migrations` and run once in
+version order rather than repeating alteration attempts on every startup.
 
 ## FAQ / Troubleshooting
 
