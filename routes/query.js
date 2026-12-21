@@ -31,7 +31,7 @@ router.get('/', async (req, res) => {
 });
 
 router.post('/execute', async (req, res) => {
-  const { query: sqlQuery, database, disableFK } = req.body;
+  const { query: sqlQuery, database } = req.body;
   if (!sqlQuery || !sqlQuery.trim()) {
     return res.json({ error: 'Query cannot be empty.', results: null });
   }
@@ -63,7 +63,7 @@ router.post('/execute', async (req, res) => {
 router.post('/format', (req, res) => {
   const { query: sqlQuery } = req.body;
   try {
-    const language = (req.connConfig && req.connConfig.db_type === 'postgres') ? 'postgresql' : 'mysql';
+    const language = req.connConfig && req.connConfig.db_type === 'postgres' ? 'postgresql' : 'mysql';
     const formatted = format(sqlQuery, { language, keywordCase: 'upper' });
     res.json({ formatted });
   } catch (err) {
@@ -91,15 +91,18 @@ router.post('/export', async (req, res) => {
 
     if (exportFormat === 'csv') {
       let csv = columns.join(',') + '\n';
-      result.rows.forEach(row => {
-        csv += columns.map(col => {
-          const val = row[col];
-          if (val === null) return '';
-          const str = String(val);
-          return str.includes(',') || str.includes('"') || str.includes('\n')
-            ? '"' + str.replace(/"/g, '""') + '"'
-            : str;
-        }).join(',') + '\n';
+      result.rows.forEach((row) => {
+        csv +=
+          columns
+            .map((col) => {
+              const val = row[col];
+              if (val === null) return '';
+              const str = String(val);
+              return str.includes(',') || str.includes('"') || str.includes('\n')
+                ? '"' + str.replace(/"/g, '""') + '"'
+                : str;
+            })
+            .join(',') + '\n';
       });
       res.setHeader('Content-Type', 'text/csv');
       res.setHeader('Content-Disposition', 'attachment; filename=query_results.csv');
@@ -122,9 +125,9 @@ router.post('/export', async (req, res) => {
       else if (updateMatch) tableName = updateMatch[1];
 
       let sql = '';
-      result.rows.forEach(row => {
-        const vals = columns.map(col => escapeValue(row[col]));
-        sql += `INSERT INTO ${quoteId(tableName)} (${columns.map(c => quoteId(c)).join(', ')}) VALUES (${vals.join(', ')});\n`;
+      result.rows.forEach((row) => {
+        const vals = columns.map((col) => escapeValue(row[col]));
+        sql += `INSERT INTO ${quoteId(tableName)} (${columns.map((c) => quoteId(c)).join(', ')}) VALUES (${vals.join(', ')});\n`;
       });
       res.setHeader('Content-Type', 'text/sql');
       res.setHeader('Content-Disposition', `attachment; filename=${tableName}_results.sql`);

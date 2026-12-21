@@ -28,11 +28,21 @@ async function getDatabasesList(adapter) {
 router.get('/', async (req, res) => {
   try {
     const databases = await getDatabasesList(req.adapter);
-    res.render('import', { user: req.session.user, databases, error: null, success: null,
-      dbType: req.connConfig ? req.connConfig.db_type : null });
+    res.render('import', {
+      user: req.session.user,
+      databases,
+      error: null,
+      success: null,
+      dbType: req.connConfig ? req.connConfig.db_type : null
+    });
   } catch (err) {
-    res.render('import', { user: req.session.user, databases: [], error: err.message, success: null,
-      dbType: req.connConfig ? req.connConfig.db_type : null });
+    res.render('import', {
+      user: req.session.user,
+      databases: [],
+      error: err.message,
+      success: null,
+      dbType: req.connConfig ? req.connConfig.db_type : null
+    });
   }
 });
 
@@ -41,19 +51,26 @@ router.post('/sql', upload.single('sqlfile'), async (req, res) => {
     const databases = await getDatabasesList(req.adapter);
 
     if (!req.file) {
-      return res.render('import', { user: req.session.user, databases, error: 'No file uploaded.', success: null,
-        dbType: req.connConfig ? req.connConfig.db_type : null });
+      return res.render('import', {
+        user: req.session.user,
+        databases,
+        error: 'No file uploaded.',
+        success: null,
+        dbType: req.connConfig ? req.connConfig.db_type : null
+      });
     }
 
-    const database = req.body.database;
-    const disableFK = req.body.disableFK === '1' && (req.connConfig && req.connConfig.db_type === 'mysql');
+    const disableFK = req.body.disableFK === '1' && req.connConfig && req.connConfig.db_type === 'mysql';
 
     if (disableFK) {
       await req.adapter.runQuery('SET FOREIGN_KEY_CHECKS = 0');
     }
 
     const sql = req.file.buffer.toString('utf8');
-    const statements = sql.split(';').map(s => s.trim()).filter(s => s.length > 0);
+    const statements = sql
+      .split(';')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
 
     let executed = 0;
     const errors = [];
@@ -71,20 +88,31 @@ router.post('/sql', upload.single('sqlfile'), async (req, res) => {
       await req.adapter.runQuery('SET FOREIGN_KEY_CHECKS = 1').catch(() => {});
     }
 
-    const errorMsg = errors.length > 0
-      ? `${executed} statement(s) executed. ${errors.length} error(s): ${errors.map(e => e.error).join('; ')}`
-      : null;
+    const errorMsg =
+      errors.length > 0
+        ? `${executed} statement(s) executed. ${errors.length} error(s): ${errors.map((e) => e.error).join('; ')}`
+        : null;
     const successMsg = errors.length === 0 ? `${executed} statement(s) executed successfully.` : null;
 
-    res.render('import', { user: req.session.user, databases, error: errorMsg, success: successMsg,
-      dbType: req.connConfig ? req.connConfig.db_type : null });
+    res.render('import', {
+      user: req.session.user,
+      databases,
+      error: errorMsg,
+      success: successMsg,
+      dbType: req.connConfig ? req.connConfig.db_type : null
+    });
   } catch (err) {
     if (req.connConfig && req.connConfig.db_type === 'mysql') {
       await req.adapter.runQuery('SET FOREIGN_KEY_CHECKS = 1').catch(() => {});
     }
     const databases = await getDatabasesList(req.adapter).catch(() => []);
-    res.render('import', { user: req.session.user, databases, error: err.message, success: null,
-      dbType: req.connConfig ? req.connConfig.db_type : null });
+    res.render('import', {
+      user: req.session.user,
+      databases,
+      error: err.message,
+      success: null,
+      dbType: req.connConfig ? req.connConfig.db_type : null
+    });
   }
 });
 
@@ -93,16 +121,26 @@ router.post('/csv', upload.single('csvfile'), async (req, res) => {
     const databases = await getDatabasesList(req.adapter);
 
     if (!req.file) {
-      return res.render('import', { user: req.session.user, databases, error: 'No file uploaded.', success: null,
-        dbType: req.connConfig ? req.connConfig.db_type : null });
+      return res.render('import', {
+        user: req.session.user,
+        databases,
+        error: 'No file uploaded.',
+        success: null,
+        dbType: req.connConfig ? req.connConfig.db_type : null
+      });
     }
 
     const database = req.body.database;
     const table = req.body.table;
-    const disableFK = req.body.disableFK === '1' && (req.connConfig && req.connConfig.db_type === 'mysql');
+    const disableFK = req.body.disableFK === '1' && req.connConfig && req.connConfig.db_type === 'mysql';
     if (!database || !table) {
-      return res.render('import', { user: req.session.user, databases, error: 'Database and table are required.', success: null,
-        dbType: req.connConfig ? req.connConfig.db_type : null });
+      return res.render('import', {
+        user: req.session.user,
+        databases,
+        error: 'Database and table are required.',
+        success: null,
+        dbType: req.connConfig ? req.connConfig.db_type : null
+      });
     }
 
     if (disableFK) {
@@ -110,11 +148,16 @@ router.post('/csv', upload.single('csvfile'), async (req, res) => {
     }
 
     const csv = req.file.buffer.toString('utf8');
-    const lines = csv.split('\n').filter(l => l.trim().length > 0);
+    const lines = csv.split('\n').filter((l) => l.trim().length > 0);
     if (lines.length < 2) {
       if (disableFK) await req.adapter.runQuery('SET FOREIGN_KEY_CHECKS = 1');
-      return res.render('import', { user: req.session.user, databases, error: 'CSV must have a header row and at least one data row.', success: null,
-        dbType: req.connConfig ? req.connConfig.db_type : null });
+      return res.render('import', {
+        user: req.session.user,
+        databases,
+        error: 'CSV must have a header row and at least one data row.',
+        success: null,
+        dbType: req.connConfig ? req.connConfig.db_type : null
+      });
     }
 
     const delimiter = req.body.delimiter || ',';
@@ -141,20 +184,28 @@ router.post('/csv', upload.single('csvfile'), async (req, res) => {
       await req.adapter.runQuery('SET FOREIGN_KEY_CHECKS = 1');
     }
 
-    const errorMsg = errors.length > 0
-      ? `${inserted} row(s) inserted. ${errors.length} error(s).`
-      : null;
+    const errorMsg = errors.length > 0 ? `${inserted} row(s) inserted. ${errors.length} error(s).` : null;
     const successMsg = errors.length === 0 ? `${inserted} row(s) inserted successfully into ${table}.` : null;
 
-    res.render('import', { user: req.session.user, databases, error: errorMsg, success: successMsg,
-      dbType: req.connConfig ? req.connConfig.db_type : null });
+    res.render('import', {
+      user: req.session.user,
+      databases,
+      error: errorMsg,
+      success: successMsg,
+      dbType: req.connConfig ? req.connConfig.db_type : null
+    });
   } catch (err) {
     if (req.connConfig && req.connConfig.db_type === 'mysql') {
       await req.adapter.runQuery('SET FOREIGN_KEY_CHECKS = 1').catch(() => {});
     }
     const databases = await getDatabasesList(req.adapter).catch(() => []);
-    res.render('import', { user: req.session.user, databases, error: err.message, success: null,
-      dbType: req.connConfig ? req.connConfig.db_type : null });
+    res.render('import', {
+      user: req.session.user,
+      databases,
+      error: err.message,
+      success: null,
+      dbType: req.connConfig ? req.connConfig.db_type : null
+    });
   }
 });
 

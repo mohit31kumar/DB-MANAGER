@@ -23,7 +23,7 @@ function getPoolConfig(config) {
   };
 
   if (config.ssl === true || config.ssl === 1 || config.ssl === 'true') {
-    poolConfig.ssl = { rejectUnauthorized: false };
+    poolConfig.ssl = { rejectUnauthorized: false, servername: config.servername || config.host };
   }
 
   return poolConfig;
@@ -49,17 +49,17 @@ class MySqlAdapter extends DbAdapter {
 
   async getDatabases() {
     const rows = await this.queryRaw('SHOW DATABASES');
-    return rows.map(r => Object.values(r)[0]);
+    return rows.map((r) => Object.values(r)[0]);
   }
 
   async getTables(db) {
     const rows = await this.queryRaw(`SHOW TABLES FROM ${quoteId(db)}`);
-    return rows.map(r => Object.values(r)[0]);
+    return rows.map((r) => Object.values(r)[0]);
   }
 
   async getTableStructure(db, table) {
     const columns = await this.queryRaw(`DESCRIBE ${quoteId(db)}.${quoteId(table)}`);
-    return columns.map(c => ({
+    return columns.map((c) => ({
       Field: c.Field,
       Type: c.Type,
       Null: c.Null,
@@ -71,7 +71,7 @@ class MySqlAdapter extends DbAdapter {
 
   async getTableIndexes(db, table) {
     const rows = await this.queryRaw(`SHOW INDEX FROM ${quoteId(db)}.${quoteId(table)}`);
-    return rows.map(idx => ({
+    return rows.map((idx) => ({
       Key_name: idx.Key_name,
       Column_name: idx.Column_name,
       Non_unique: idx.Non_unique,
@@ -89,7 +89,7 @@ class MySqlAdapter extends DbAdapter {
       `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND CONSTRAINT_NAME = 'PRIMARY'`,
       [db, table]
     );
-    return rows.map(r => r.COLUMN_NAME);
+    return rows.map((r) => r.COLUMN_NAME);
   }
 
   async getTableData(db, table, options = {}) {
@@ -99,7 +99,9 @@ class MySqlAdapter extends DbAdapter {
     const sortCol = options.sortCol || null;
     const sortDir = options.sortDir === 'DESC' ? 'DESC' : 'ASC';
 
-    const [[countResult]] = await this.pool.query(`SELECT COUNT(*) as total FROM ${quoteId(db)}.${quoteId(table)}`);
+    const [[countResult]] = await this.pool.query(
+      `SELECT COUNT(*) as total FROM ${quoteId(db)}.${quoteId(table)}`
+    );
     const totalRows = countResult.total;
 
     let query = `SELECT * FROM ${quoteId(db)}.${quoteId(table)}`;
@@ -117,16 +119,22 @@ class MySqlAdapter extends DbAdapter {
   async insertRow(db, table, values) {
     const columns = Object.keys(values);
     const vals = Object.values(values);
-    const fieldSql = columns.map(c => quoteId(c)).join(', ');
+    const fieldSql = columns.map((c) => quoteId(c)).join(', ');
     const placeholders = columns.map(() => '?').join(', ');
-    await this.queryRaw(`INSERT INTO ${quoteId(db)}.${quoteId(table)} (${fieldSql}) VALUES (${placeholders})`, vals);
+    await this.queryRaw(
+      `INSERT INTO ${quoteId(db)}.${quoteId(table)} (${fieldSql}) VALUES (${placeholders})`,
+      vals
+    );
   }
 
   async updateRow(db, table, idColumn, id, values) {
     const columns = Object.keys(values);
     const vals = Object.values(values);
-    const setSql = columns.map(c => `${quoteId(c)} = ?`).join(', ');
-    await this.queryRaw(`UPDATE ${quoteId(db)}.${quoteId(table)} SET ${setSql} WHERE ${quoteId(idColumn)} = ?`, [...vals, id]);
+    const setSql = columns.map((c) => `${quoteId(c)} = ?`).join(', ');
+    await this.queryRaw(
+      `UPDATE ${quoteId(db)}.${quoteId(table)} SET ${setSql} WHERE ${quoteId(idColumn)} = ?`,
+      [...vals, id]
+    );
   }
 
   async deleteRow(db, table, idColumn, id) {
@@ -137,7 +145,10 @@ class MySqlAdapter extends DbAdapter {
     const idList = Array.isArray(ids) ? ids : [ids];
     if (idList.length === 0) return;
     const placeholders = idList.map(() => '?').join(', ');
-    await this.queryRaw(`DELETE FROM ${quoteId(db)}.${quoteId(table)} WHERE ${quoteId(idColumn)} IN (${placeholders})`, idList);
+    await this.queryRaw(
+      `DELETE FROM ${quoteId(db)}.${quoteId(table)} WHERE ${quoteId(idColumn)} IN (${placeholders})`,
+      idList
+    );
   }
 
   async truncate(db, table) {
@@ -154,7 +165,9 @@ class MySqlAdapter extends DbAdapter {
   }
 
   async renameTable(db, table, newName) {
-    await this.queryRaw(`RENAME TABLE ${quoteId(db)}.${quoteId(table)} TO ${quoteId(db)}.${quoteId(newName)}`);
+    await this.queryRaw(
+      `RENAME TABLE ${quoteId(db)}.${quoteId(table)} TO ${quoteId(db)}.${quoteId(newName)}`
+    );
   }
 
   async dropTable(db, table) {
@@ -198,13 +211,15 @@ class MySqlAdapter extends DbAdapter {
   }
 
   async changeCollation(db, table, collation) {
-    await this.queryRaw(`ALTER TABLE ${quoteId(db)}.${quoteId(table)} CONVERT TO CHARACTER SET utf8mb4 COLLATE ${collation}`);
+    await this.queryRaw(
+      `ALTER TABLE ${quoteId(db)}.${quoteId(table)} CONVERT TO CHARACTER SET utf8mb4 COLLATE ${collation}`
+    );
   }
 
   async runQuery(sql) {
     const [rows, fields] = await this.pool.query(sql);
     if (Array.isArray(rows)) {
-      const columns = rows.length > 0 ? Object.keys(rows[0]) : (fields ? fields.map(f => f.name) : []);
+      const columns = rows.length > 0 ? Object.keys(rows[0]) : fields ? fields.map((f) => f.name) : [];
       return { columns, rows, affectedRows: rows.length };
     }
     return {
@@ -216,7 +231,10 @@ class MySqlAdapter extends DbAdapter {
   }
 
   async getRowById(db, table, idColumn, id) {
-    const rows = await this.queryRaw(`SELECT * FROM ${quoteId(db)}.${quoteId(table)} WHERE ${quoteId(idColumn)} = ?`, [id]);
+    const rows = await this.queryRaw(
+      `SELECT * FROM ${quoteId(db)}.${quoteId(table)} WHERE ${quoteId(idColumn)} = ?`,
+      [id]
+    );
     return rows[0] || null;
   }
 
@@ -242,9 +260,9 @@ class MySqlAdapter extends DbAdapter {
         const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
         if (rows.length > 0) {
           sql += '\n';
-          rows.forEach(row => {
-            const vals = columns.map(col => this.escapeValue(row[col]));
-            sql += `INSERT INTO ${quoteId(table)} (${columns.map(c => quoteId(c)).join(', ')}) VALUES (${vals.join(', ')});\n`;
+          rows.forEach((row) => {
+            const vals = columns.map((col) => this.escapeValue(row[col]));
+            sql += `INSERT INTO ${quoteId(table)} (${columns.map((c) => quoteId(c)).join(', ')}) VALUES (${vals.join(', ')});\n`;
           });
         }
       }
@@ -254,19 +272,22 @@ class MySqlAdapter extends DbAdapter {
 
     if (options.format === 'csv') {
       const [columns] = await this.pool.query(`SHOW COLUMNS FROM ${quoteId(db)}.${quoteId(table)}`);
-      const colNames = columns.map(c => c.Field);
+      const colNames = columns.map((c) => c.Field);
       let csv = colNames.join(',') + '\n';
       if (!schemaOnly) {
         const [rows] = await this.pool.query(`SELECT * FROM ${quoteId(db)}.${quoteId(table)}`);
-        rows.forEach(row => {
-          csv += colNames.map(col => {
-            const val = row[col];
-            if (val === null) return '';
-            const str = String(val);
-            return str.includes(',') || str.includes('"') || str.includes('\n')
-              ? '"' + str.replace(/"/g, '""') + '"'
-              : str;
-          }).join(',') + '\n';
+        rows.forEach((row) => {
+          csv +=
+            colNames
+              .map((col) => {
+                const val = row[col];
+                if (val === null) return '';
+                const str = String(val);
+                return str.includes(',') || str.includes('"') || str.includes('\n')
+                  ? '"' + str.replace(/"/g, '""') + '"'
+                  : str;
+              })
+              .join(',') + '\n';
         });
       }
       return { content: csv, filename: `${table}.csv`, contentType: 'text/csv' };
@@ -275,10 +296,18 @@ class MySqlAdapter extends DbAdapter {
     if (options.format === 'json') {
       if (schemaOnly) {
         const [columns] = await this.pool.query(`SHOW COLUMNS FROM ${quoteId(db)}.${quoteId(table)}`);
-        return { content: JSON.stringify({ table, columns }, null, 2), filename: `${table}.json`, contentType: 'application/json' };
+        return {
+          content: JSON.stringify({ table, columns }, null, 2),
+          filename: `${table}.json`,
+          contentType: 'application/json'
+        };
       }
       const [rows] = await this.pool.query(`SELECT * FROM ${quoteId(db)}.${quoteId(table)}`);
-      return { content: JSON.stringify(rows, null, 2), filename: `${table}.json`, contentType: 'application/json' };
+      return {
+        content: JSON.stringify(rows, null, 2),
+        filename: `${table}.json`,
+        contentType: 'application/json'
+      };
     }
 
     throw new Error('Unsupported format.');
@@ -306,9 +335,9 @@ class MySqlAdapter extends DbAdapter {
           const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
           if (rows.length > 0) {
             sql += '\n';
-            rows.forEach(row => {
-              const vals = columns.map(col => this.escapeValue(row[col]));
-              sql += `INSERT INTO ${quoteId(table)} (${columns.map(c => quoteId(c)).join(', ')}) VALUES (${vals.join(', ')});\n`;
+            rows.forEach((row) => {
+              const vals = columns.map((col) => this.escapeValue(row[col]));
+              sql += `INSERT INTO ${quoteId(table)} (${columns.map((c) => quoteId(c)).join(', ')}) VALUES (${vals.join(', ')});\n`;
             });
           }
         }
@@ -329,7 +358,11 @@ class MySqlAdapter extends DbAdapter {
           dump[table] = rows;
         }
       }
-      return { content: JSON.stringify(dump, null, 2), filename: `${db}.json`, contentType: 'application/json' };
+      return {
+        content: JSON.stringify(dump, null, 2),
+        filename: `${db}.json`,
+        contentType: 'application/json'
+      };
     }
 
     throw new Error('Unsupported format.');
@@ -341,11 +374,11 @@ class MySqlAdapter extends DbAdapter {
     try {
       const [ver] = await this.queryRaw('SELECT VERSION() as version');
       version = ver[0].version;
-    } catch (e) {}
+    } catch {}
     try {
       const [upt] = await this.queryRaw("SHOW STATUS LIKE 'Uptime'");
       uptime = upt[0] ? upt[0].Value : null;
-    } catch (e) {}
+    } catch {}
     return { version, uptime };
   }
 }

@@ -1,0 +1,227 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const request = require('supertest');
+
+const { createApp } = require('../app');
+
+function createFakeStore(initialUsers = []) {
+  const users = initialUsers.map((user) => ({ ...user }));
+  const connections = [];
+  return {
+    users,
+    connections,
+    async getUserCount() {
+      return users.length;
+    },
+    async getUser(username) {
+      return users.find((user) => user.username === username) || null;
+    },
+    async getUserByEmail(email) {
+      return users.find((user) => user.email === email) || null;
+    },
+    async getUserById(id) {
+      return users.find((user) => user.id === id) || null;
+    },
+    verifyPassword(password, hash) {
+      return password === hash;
+    },
+    async createUser(username, email, password) {
+      const id = users.length + 1;
+      users.push({
+        id,
+        username,
+        email,
+        password_hash: password,
+        email_verified_at: null,
+        created_at: new Date()
+      });
+      return id;
+    },
+    async setUserEmail(id, email) {
+      const user = users.find((item) => item.id === id);
+      user.email = email;
+      user.email_verified_at = null;
+      return user;
+    },
+    async getEmailVerificationRetryAfter() {
+      return 0;
+    },
+    async getUserConnections(userId) {
+      return connections.filter((conn) => conn.user_id === userId);
+    },
+    async getConnectionById(userId, connectionId) {
+      return connections.find((conn) => conn.user_id === userId && conn.id === connectionId) || null;
+    },
+    async deleteConnection(userId, connectionId) {
+      const index = connections.findIndex((conn) => conn.user_id === userId && conn.id === connectionId);
+      if (index >= 0) connections.splice(index, 1);
+    }
+  };
+}
+
+function createTestApp(store, sentUsers = []) {
+  const config = {
+    isProduction: false,
+    sessionSecret: 'test-session-secret',
+    registrationEnabled: true,
+    email: { resendCooldownSeconds: 60 }
+  };
+  const db = {
+    async getAdapter() {
+      return null;
+    },
+    async removePool() {},
+    async testConnection() {
+      return { success: true, ssl: false };
+    }
+  };
+  const emailVerification = {
+    async send(user) {
+      sentUsers.push(user);
+    },
+    async confirm() {
+      throw new Error('not used');
+    }
+  };
+  return createApp({ config, store, db, emailVerification });
+}
+
+test('registers a new user and requires email verification', async () => {
+  const store = createFakeStore();
+  const sentUsers = [];
+  const agent = request.agent(createTestApp(store, sentUsers));
+
+  const registration = await agent.post('/register').type('form').send({
+    username: 'new_user',
+    email: 'new@example.com',
+    password: 'password123',
+    confirm_password: 'password123'
+  });
+
+  assert.equal(registration.status, 302);
+  assert.equal(registration.headers.location, '/verify-email/pending?sent=1');
+  assert.equal(store.users.length, 1);
+  assert.equal(sentUsers.length, 1);
+
+  const protectedPage = await agent.get('/');
+  assert.equal(protectedPage.status, 302);
+  assert.equal(protectedPage.headers.location, '/verify-email/pending');
+});
+
+test('legacy users are directed to add and verify an email', async () => {
+  const store = createFakeStore([
+    { id: 1, username: 'legacy', email: null, password_hash: 'old-password', email_verified_at: null }
+  ]);
+  const agent = request.agent(createTestApp(store));
+
+  const login = await agent.post('/login').type('form').send({
+    username: 'legacy',
+    password: 'old-password'
+  });
+
+  assert.equal(login.status, 302);
+  assert.equal(login.headers.location, '/verify-email/setup');
+});
+
+test('verified users can reach protected application routes', async () => {
+  const store = createFakeStore([
+    {
+      id: 1,
+      username: 'verified',
+      email: 'verified@example.com',
+      password_hash: 'password123',
+      email_verified_at: '2026-12-20 10:00:00'
+    }
+  ]);
+  const agent = request.agent(createTestApp(store));
+
+  const login = await agent.post('/login').type('form').send({
+    username: 'verified',
+    password: 'password123'
+  });
+  assert.equal(login.headers.location, '/');
+
+  const dashboard = await agent.get('/');
+  assert.equal(dashboard.status, 302);
+  assert.equal(dashboard.headers.location, '/connections/add?welcome=1');
+});
+
+test('one user cannot delete another user connection', async () => {
+  const store = createFakeStore([
+    {
+      id: 1,
+      username: 'user_a',
+      email: 'a@example.com',
+      password_hash: 'password123',
+      email_verified_at: '2026-12-20 10:00:00'
+    },
+    {
+      id: 2,
+      username: 'user_b',
+      email: 'b@example.com',
+      password_hash: 'password123',
+      email_verified_at: '2026-12-20 10:00:00'
+    }
+  ]);
+  store.connections.push({
+    id: 99,
+    user_id: 2,
+    name: 'User B database',
+    host: '8.8.8.8',
+    port: 3306,
+    db_type: 'mysql'
+  });
+  const agent = request.agent(createTestApp(store));
+
+  await agent.post('/login').type('form').send({ username: 'user_a', password: 'password123' });
+  const response = await agent.post('/connections/99/delete');
+
+  assert.equal(response.status, 302);
+  assert.equal(store.connections.length, 1);
+  assert.equal(store.connections[0].user_id, 2);
+});
+
+test('a verified user can activate only an owned connection', async () => {
+  const store = createFakeStore([
+    {
+      id: 1,
+      username: 'owner',
+      email: 'owner@example.com',
+      password_hash: 'password123',
+      email_verified_at: '2026-12-20 10:00:00'
+    }
+  ]);
+  store.connections.push({
+    id: 10,
+    user_id: 1,
+    name: 'Owned database',
+    host: '8.8.8.8',
+    port: 3306,
+    username: 'db_user',
+    database_name: 'app',
+    ssl: 1,
+    db_type: 'mysql'
+  });
+  const agent = request.agent(createTestApp(store));
+
+  await agent.post('/login').type('form').send({ username: 'owner', password: 'password123' });
+  const activation = await agent.post('/connections/10/activate');
+  assert.equal(activation.status, 302);
+  assert.equal(activation.headers.location, '/');
+
+  const connectionsPage = await agent.get('/connections');
+  assert.equal(connectionsPage.status, 200);
+  assert.match(connectionsPage.text, /Owned database/);
+  assert.match(connectionsPage.text, /Active/);
+});
+
+test('anonymous users are redirected away from query execution routes', async () => {
+  const response = await request(createTestApp(createFakeStore())).post('/query/execute').send({
+    query: 'SELECT 1'
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.location, '/register');
+});

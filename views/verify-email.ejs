@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Verify Email - DB Manager</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css" rel="stylesheet">
+  <link href="/css/style.css" rel="stylesheet">
+</head>
+<body class="bg-light">
+  <main class="container d-flex align-items-center justify-content-center" style="min-height: 100vh;">
+    <div class="card shadow-sm" style="width: 100%; max-width: 460px;">
+      <div class="card-body p-4">
+        <div class="text-center mb-4">
+          <i class="bi bi-envelope-check text-primary" style="font-size: 42px;"></i>
+          <h4 class="mt-2">Email Verification</h4>
+        </div>
+
+        <% if (error) { %><div class="alert alert-danger"><%= error %></div><% } %>
+        <% if (success) { %><div class="alert alert-success"><%= success %></div><% } %>
+
+        <% if (mode === 'setup') { %>
+          <p class="text-muted">Your existing account needs a verified email before database features can be used.</p>
+          <form method="POST" action="/verify-email/setup">
+            <div class="mb-3">
+              <label class="form-label" for="email">Email address</label>
+              <input type="email" class="form-control" id="email" name="email" value="<%= email %>" required maxlength="320" autocomplete="email">
+            </div>
+            <button class="btn btn-primary w-100" type="submit">Send Verification Link</button>
+          </form>
+        <% } %>
+
+        <% if (mode === 'pending') { %>
+          <p>We sent a verification link to <strong><%= email %></strong>.</p>
+          <p class="text-muted small">Open the link in the email to activate database-management features.</p>
+          <form method="POST" action="/verify-email/resend">
+            <button class="btn btn-outline-primary w-100" type="submit" <%= retryAfter > 0 ? 'disabled' : '' %>>
+              <%= retryAfter > 0 ? `Resend available in ${retryAfter}s` : 'Resend Verification Email' %>
+            </button>
+          </form>
+          <div class="text-center mt-3"><a href="/verify-email/setup" class="small">Change email address</a></div>
+        <% } %>
+
+        <% if (mode === 'confirmed') { %>
+          <p class="text-center">Your email address is verified.</p>
+          <% if (typeof user !== 'undefined' && user) { %>
+            <a href="/" class="btn btn-primary w-100">Continue to DB Manager</a>
+          <% } else { %>
+            <a href="/login?verified=1" class="btn btn-primary w-100">Sign In</a>
+          <% } %>
+        <% } %>
+
+        <% if (mode === 'invalid') { %>
+          <p class="text-muted text-center">Sign in to request a new verification email.</p>
+          <a href="/login" class="btn btn-primary w-100">Back to Sign In</a>
+        <% } %>
+
+        <% if (mode === 'setup' || mode === 'pending') { %>
+          <div class="text-center mt-3"><a href="/logout" class="small">Sign out</a></div>
+        <% } %>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

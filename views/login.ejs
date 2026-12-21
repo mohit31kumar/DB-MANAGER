@@ -155,6 +155,9 @@
           <% if (error) { %>
             <div class="alert alert-danger py-2"><%= error %></div>
           <% } %>
+          <% if (typeof success !== 'undefined' && success) { %>
+            <div class="alert alert-success py-2"><%= success %></div>
+          <% } %>
           <form method="POST" action="/login">
             <div class="mb-3">
               <label for="username" class="form-label">Username</label>

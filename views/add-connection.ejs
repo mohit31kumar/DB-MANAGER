@@ -127,7 +127,7 @@ document.getElementById('parseBtn').addEventListener('click', function() {
 document.getElementById('testBtn').addEventListener('click', async function() {
   const btn = this; btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Testing...';
   try {
-    const resp = await fetch('/connections/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host: document.getElementById('connHost').value, port: document.getElementById('connPort').value, user: document.getElementById('connUser').value, password: document.getElementById('connPass').value, database: document.getElementById('connDb').value, ssl: document.getElementById('connSsl').checked }) });
+      const resp = await fetch('/connections/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host: document.getElementById('connHost').value, port: document.getElementById('connPort').value, user: document.getElementById('connUser').value, password: document.getElementById('connPass').value, database: document.getElementById('connDb').value, ssl: document.getElementById('connSsl').checked, db_type: document.getElementById('connType').value }) });
     const data = await resp.json();
     const div = document.getElementById('testResult'); div.className = 'mt-3 alert ' + (data.success ? 'alert-success' : 'alert-danger'); div.textContent = data.message; div.classList.remove('d-none');
   } catch (err) { const div = document.getElementById('testResult'); div.className = 'mt-3 alert alert-danger'; div.textContent = 'Network error: ' + err.message; div.classList.remove('d-none'); }

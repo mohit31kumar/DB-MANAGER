@@ -46,6 +46,30 @@ async function ensureSchema() {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
   `);
 
+  try {
+    await pool.query(`ALTER TABLE users ADD COLUMN email VARCHAR(320) NULL AFTER username`);
+  } catch (err) {
+    if (err.code !== 'ER_DUP_FIELDNAME' && !err.message.includes('Duplicate column name')) {
+      throw err;
+    }
+  }
+
+  try {
+    await pool.query(`ALTER TABLE users ADD COLUMN email_verified_at DATETIME NULL AFTER password_hash`);
+  } catch (err) {
+    if (err.code !== 'ER_DUP_FIELDNAME' && !err.message.includes('Duplicate column name')) {
+      throw err;
+    }
+  }
+
+  try {
+    await pool.query(`ALTER TABLE users ADD UNIQUE INDEX uq_users_email (email)`);
+  } catch (err) {
+    if (err.code !== 'ER_DUP_KEYNAME' && !err.message.includes('Duplicate key name')) {
+      throw err;
+    }
+  }
+
   await pool.query(`
     CREATE TABLE IF NOT EXISTS connections (
       id INT AUTO_INCREMENT PRIMARY KEY,
@@ -81,6 +105,20 @@ async function ensureSchema() {
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
   `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS email_verification_tokens (
+      id BIGINT AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      email VARCHAR(320) NOT NULL,
+      token_hash CHAR(64) NOT NULL UNIQUE,
+      expires_at DATETIME NOT NULL,
+      consumed_at DATETIME NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_email_verification_user_created (user_id, created_at),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+  `);
 }
 
 async function migrateFromSqliteIfNeeded() {
@@ -97,7 +135,7 @@ async function migrateFromSqliteIfNeeded() {
   let Database;
   try {
     Database = require('better-sqlite3');
-  } catch (err) {
+  } catch {
     console.warn('Skipping SQLite migration: better-sqlite3 is not installed.');
     return;
   }
@@ -166,9 +204,15 @@ function getUserCount() {
   return pool.query('SELECT COUNT(*) as count FROM users').then(([rows]) => rows[0].count);
 }
 
-function createUser(username, password) {
+function createUser(username, email, password) {
   const hash = bcrypt.hashSync(password, 10);
-  return pool.query('INSERT INTO users (username, password_hash) VALUES (?, ?)', [username, hash]).then(([result]) => result.insertId);
+  return pool
+    .query('INSERT INTO users (username, email, password_hash) VALUES (?, ?, ?)', [
+      username,
+      email.toLowerCase(),
+      hash
+    ])
+    .then(([result]) => result.insertId);
 }
 
 function getUser(username) {
@@ -176,7 +220,116 @@ function getUser(username) {
 }
 
 function getUserById(id) {
-  return pool.query('SELECT id, username, created_at FROM users WHERE id = ?', [id]).then(([rows]) => rows[0] || null);
+  return pool
+    .query('SELECT id, username, email, email_verified_at, created_at FROM users WHERE id = ?', [id])
+    .then(([rows]) => rows[0] || null);
+}
+
+function getUserByEmail(email) {
+  return pool
+    .query('SELECT * FROM users WHERE email = ?', [String(email).toLowerCase()])
+    .then(([rows]) => rows[0] || null);
+}
+
+async function setUserEmail(userId, email) {
+  const normalizedEmail = String(email).trim().toLowerCase();
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    await connection.execute('UPDATE users SET email = ?, email_verified_at = NULL WHERE id = ?', [
+      normalizedEmail,
+      userId
+    ]);
+    await connection.execute(
+      'UPDATE email_verification_tokens SET consumed_at = NOW() WHERE user_id = ? AND consumed_at IS NULL',
+      [userId]
+    );
+    await connection.commit();
+  } catch (err) {
+    await connection.rollback();
+    throw err;
+  } finally {
+    connection.release();
+  }
+  return getUserById(userId);
+}
+
+async function createEmailVerificationToken(userId, email, tokenHash, expiresAt) {
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    await connection.execute(
+      'UPDATE email_verification_tokens SET consumed_at = NOW() WHERE user_id = ? AND consumed_at IS NULL',
+      [userId]
+    );
+    await connection.execute(
+      'INSERT INTO email_verification_tokens (user_id, email, token_hash, expires_at) VALUES (?, ?, ?, ?)',
+      [userId, String(email).toLowerCase(), tokenHash, expiresAt]
+    );
+    await connection.commit();
+  } catch (err) {
+    await connection.rollback();
+    throw err;
+  } finally {
+    connection.release();
+  }
+}
+
+async function getEmailVerificationRetryAfter(userId, cooldownSeconds) {
+  const [rows] = await pool.execute(
+    `SELECT GREATEST(0, ? - TIMESTAMPDIFF(SECOND, created_at, NOW())) AS retry_after
+     FROM email_verification_tokens
+     WHERE user_id = ?
+       AND consumed_at IS NULL
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [cooldownSeconds, userId]
+  );
+  return rows.length > 0 ? Number(rows[0].retry_after) : 0;
+}
+
+function invalidateEmailVerificationTokens(userId) {
+  return pool.query(
+    'UPDATE email_verification_tokens SET consumed_at = NOW() WHERE user_id = ? AND consumed_at IS NULL',
+    [userId]
+  );
+}
+
+async function consumeEmailVerificationToken(tokenHash) {
+  const connection = await pool.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.execute(
+      `SELECT evt.id, evt.user_id, evt.email
+       FROM email_verification_tokens evt
+       WHERE evt.token_hash = ?
+         AND evt.consumed_at IS NULL
+         AND evt.expires_at > NOW()
+       FOR UPDATE`,
+      [tokenHash]
+    );
+
+    if (rows.length === 0) {
+      await connection.rollback();
+      return null;
+    }
+
+    const token = rows[0];
+    await connection.execute('UPDATE users SET email = ?, email_verified_at = NOW() WHERE id = ?', [
+      token.email,
+      token.user_id
+    ]);
+    await connection.execute('UPDATE email_verification_tokens SET consumed_at = NOW() WHERE id = ?', [
+      token.id
+    ]);
+    await connection.commit();
+    return getUserById(token.user_id);
+  } catch (err) {
+    await connection.rollback();
+    throw err;
+  } finally {
+    connection.release();
+  }
 }
 
 function verifyPassword(plainPassword, hash) {
@@ -185,25 +338,52 @@ function verifyPassword(plainPassword, hash) {
 
 function addConnection(userId, data) {
   const dbType = data.db_type || detectDbType(data.host, data.database) || 'mysql';
-  return pool.query(
-    'INSERT INTO connections (user_id, name, host, port, username, password, database_name, `ssl`, db_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    [userId, data.name, data.host, data.port || (dbType === 'postgres' ? 5432 : 3306), data.user, data.password, data.database || '', data.ssl ? 1 : 0, dbType]
-  ).then(([result]) => result.insertId);
+  return pool
+    .query(
+      'INSERT INTO connections (user_id, name, host, port, username, password, database_name, `ssl`, db_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [
+        userId,
+        data.name,
+        data.host,
+        data.port || (dbType === 'postgres' ? 5432 : 3306),
+        data.user,
+        data.password,
+        data.database || '',
+        data.ssl ? 1 : 0,
+        dbType
+      ]
+    )
+    .then(([result]) => result.insertId);
 }
 
 function getUserConnections(userId) {
-  return pool.query('SELECT * FROM connections WHERE user_id = ? ORDER BY created_at DESC', [userId]).then(([rows]) => rows);
+  return pool
+    .query('SELECT * FROM connections WHERE user_id = ? ORDER BY created_at DESC', [userId])
+    .then(([rows]) => rows);
 }
 
 function getConnectionById(userId, connId) {
-  return pool.query('SELECT * FROM connections WHERE id = ? AND user_id = ?', [connId, userId]).then(([rows]) => rows[0] || null);
+  return pool
+    .query('SELECT * FROM connections WHERE id = ? AND user_id = ?', [connId, userId])
+    .then(([rows]) => rows[0] || null);
 }
 
 function updateConnection(userId, connId, data) {
   const dbType = data.db_type || 'mysql';
   return pool.query(
     'UPDATE connections SET name = ?, host = ?, port = ?, username = ?, password = ?, database_name = ?, `ssl` = ?, db_type = ? WHERE id = ? AND user_id = ?',
-    [data.name, data.host, data.port || (dbType === 'postgres' ? 5432 : 3306), data.user, data.password, data.database || '', data.ssl ? 1 : 0, dbType, connId, userId]
+    [
+      data.name,
+      data.host,
+      data.port || (dbType === 'postgres' ? 5432 : 3306),
+      data.user,
+      data.password,
+      data.database || '',
+      data.ssl ? 1 : 0,
+      dbType,
+      connId,
+      userId
+    ]
   );
 }
 
@@ -212,11 +392,17 @@ function deleteConnection(userId, connId) {
 }
 
 function saveQuery(userId, name, queryText) {
-  return pool.query('INSERT INTO saved_queries (user_id, name, query_text) VALUES (?, ?, ?)', [userId, name, queryText]);
+  return pool.query('INSERT INTO saved_queries (user_id, name, query_text) VALUES (?, ?, ?)', [
+    userId,
+    name,
+    queryText
+  ]);
 }
 
 function getSavedQueries(userId) {
-  return pool.query('SELECT * FROM saved_queries WHERE user_id = ? ORDER BY created_at DESC', [userId]).then(([rows]) => rows);
+  return pool
+    .query('SELECT * FROM saved_queries WHERE user_id = ? ORDER BY created_at DESC', [userId])
+    .then(([rows]) => rows);
 }
 
 function deleteSavedQuery(userId, queryId) {
@@ -230,7 +416,12 @@ function parseConnectionString(str) {
   const parseParams = (query) => {
     const params = {};
     if (!query) return params;
-    query.split('&').forEach(p => { const eq = p.indexOf('='); if (eq !== -1) { params[p.slice(0, eq)] = decodeURIComponent(p.slice(eq + 1)); } });
+    query.split('&').forEach((p) => {
+      const eq = p.indexOf('=');
+      if (eq !== -1) {
+        params[p.slice(0, eq)] = decodeURIComponent(p.slice(eq + 1));
+      }
+    });
     return params;
   };
 
@@ -251,7 +442,9 @@ function parseConnectionString(str) {
   }
 
   // postgres:// / postgresql:// / mysql://
-  const uriMatch = str.match(/^(postgresql|postgres|mysql):\/\/(?:([^:@]+)(?::([^@]*))?@)?([^:/]+):?(\d+)?\/([^?]*)(?:\?(.*))?$/i);
+  const uriMatch = str.match(
+    /^(postgresql|postgres|mysql):\/\/(?:([^:@]+)(?::([^@]*))?@)?([^:/]+):?(\d+)?\/([^?]*)(?:\?(.*))?$/i
+  );
   if (uriMatch) {
     const type = uriMatch[1].toLowerCase() === 'mysql' ? 'mysql' : 'postgres';
     const params = parseParams(uriMatch[7]);
@@ -268,28 +461,46 @@ function parseConnectionString(str) {
 
   // simple user:pass@host:port/db
   const simpleMatch = str.match(/^([^:@]+):([^@]+)@([^:/]+):?(\d+)?\/(.+)$/);
-  if (simpleMatch) return {
-    db_type: 'mysql',
-    user: decodeURIComponent(simpleMatch[1]),
-    password: decodeURIComponent(simpleMatch[2]),
-    host: simpleMatch[3],
-    port: simpleMatch[4] || '3306',
-    database: decodeURIComponent(simpleMatch[5]),
-    ssl: false
-  };
+  if (simpleMatch)
+    return {
+      db_type: 'mysql',
+      user: decodeURIComponent(simpleMatch[1]),
+      password: decodeURIComponent(simpleMatch[2]),
+      host: simpleMatch[3],
+      port: simpleMatch[4] || '3306',
+      database: decodeURIComponent(simpleMatch[5]),
+      ssl: false
+    };
 
   return null;
 }
 
-function detectDbType(host, database) {
+function detectDbType(_host, _database) {
   return 'mysql';
 }
 
 module.exports = {
   initialize,
   testInternalConnection,
-  getUserCount, createUser, getUser, getUserById, verifyPassword,
-  addConnection, getUserConnections, getConnectionById, updateConnection, deleteConnection,
-  saveQuery, getSavedQueries, deleteSavedQuery,
-  parseConnectionString, detectDbType
+  getUserCount,
+  createUser,
+  getUser,
+  getUserById,
+  getUserByEmail,
+  setUserEmail,
+  verifyPassword,
+  createEmailVerificationToken,
+  getEmailVerificationRetryAfter,
+  invalidateEmailVerificationTokens,
+  consumeEmailVerificationToken,
+  addConnection,
+  getUserConnections,
+  getConnectionById,
+  updateConnection,
+  deleteConnection,
+  saveQuery,
+  getSavedQueries,
+  deleteSavedQuery,
+  parseConnectionString,
+  detectDbType
 };

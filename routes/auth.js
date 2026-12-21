@@ -1,82 +1,324 @@
+'use strict';
+
 const express = require('express');
-const router = express.Router();
-const store = require('../store');
+const { rateLimit } = require('express-rate-limit');
 
-router.get('/login', (req, res) => {
-  if (req.session && req.session.user) {
-    return res.redirect('/');
-  }
-  res.render('login', { error: null, username: '' });
-});
+function normalizeEmail(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase();
+}
 
-router.post('/login', async (req, res) => {
-  const { username, password } = req.body;
-  if (!username || !password) {
-    return res.render('login', { error: 'Username and password are required.', username });
-  }
+function isValidEmail(email) {
+  return email.length <= 320 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
 
-  const user = await store.getUser(username);
-  if (!user || !store.verifyPassword(password, user.password_hash)) {
-    return res.render('login', { error: 'Invalid username or password.', username });
-  }
+function sessionUser(user) {
+  return {
+    id: user.id,
+    username: user.username,
+    email: user.email || null,
+    emailVerified: Boolean(user.email_verified_at)
+  };
+}
 
-  req.session.user = { id: user.id, username: user.username };
-  return res.redirect('/');
-});
-
-router.get('/register', (req, res) => {
-  if (req.session && req.session.user) {
-    return res.redirect('/');
-  }
-  store.getUserCount().then(count => {
-    const hasUsers = count > 0;
-    res.render('register', { error: null, username: '', hasUsers });
+function createAuthRouter({ store, emailVerification, config }) {
+  const router = express.Router();
+  const registrationLimiter = rateLimit({
+    windowMs: 60 * 60 * 1000,
+    limit: 5,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: 'Too many registration attempts. Please try again later.'
   });
-});
+  const verificationEmailLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 10,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    message: 'Too many verification email requests. Please try again later.'
+  });
 
-router.post('/register', async (req, res) => {
-  const { username, password, confirm_password } = req.body;
-  const hasUsers = (await store.getUserCount()) > 0;
+  router.get('/login', (req, res) => {
+    if (req.session?.user) {
+      if (req.session.user.emailVerified) return res.redirect('/');
+      return res.redirect(req.session.user.email ? '/verify-email/pending' : '/verify-email/setup');
+    }
+    res.render('login', {
+      error: req.query.error || null,
+      success: req.query.verified === '1' ? 'Email verified. You can now sign in.' : null,
+      username: ''
+    });
+  });
 
-  if (!username || !password) {
-    return res.render('register', { error: 'All fields are required.', username, hasUsers });
-  }
+  router.post('/login', async (req, res) => {
+    const { username, password } = req.body;
+    if (!username || !password) {
+      return res.status(400).render('login', {
+        error: 'Username and password are required.',
+        success: null,
+        username
+      });
+    }
 
-  if (username.length < 3 || username.length > 30) {
-    return res.render('register', { error: 'Username must be 3-30 characters.', username, hasUsers });
-  }
-
-  if (!/^[a-zA-Z0-9_]+$/.test(username)) {
-    return res.render('register', { error: 'Username can only contain letters, numbers, and underscores.', username, hasUsers });
-  }
-
-  if (password.length < 6) {
-    return res.render('register', { error: 'Password must be at least 6 characters.', username, hasUsers });
-  }
-
-  if (password !== confirm_password) {
-    return res.render('register', { error: 'Passwords do not match.', username, hasUsers });
-  }
-
-  const existing = await store.getUser(username);
-  if (existing) {
-    return res.render('register', { error: 'Username already taken.', username, hasUsers });
-  }
-
-  try {
-    await store.createUser(username, password);
     const user = await store.getUser(username);
-    req.session.user = { id: user.id, username: user.username };
-    return res.redirect('/connections/add?welcome=1');
-  } catch (err) {
-    return res.render('register', { error: 'Failed to create account.', username, hasUsers });
-  }
-});
+    if (!user || !store.verifyPassword(password, user.password_hash)) {
+      return res.status(401).render('login', {
+        error: 'Invalid username or password.',
+        success: null,
+        username
+      });
+    }
 
-router.get('/logout', (req, res) => {
-  req.session.destroy(() => {
-    res.redirect('/login');
+    req.session.user = sessionUser(user);
+    if (!user.email) return res.redirect('/verify-email/setup');
+    if (!user.email_verified_at) return res.redirect('/verify-email/pending');
+    return res.redirect('/');
   });
-});
 
-module.exports = router;
+  router.get('/register', async (req, res) => {
+    if (!config.registrationEnabled) {
+      return res.status(404).render('login', {
+        error: 'Public registration is currently disabled.',
+        success: null,
+        username: ''
+      });
+    }
+    if (req.session?.user) {
+      if (req.session.user.emailVerified) return res.redirect('/');
+      return res.redirect(req.session.user.email ? '/verify-email/pending' : '/verify-email/setup');
+    }
+    const hasUsers = (await store.getUserCount()) > 0;
+    res.render('register', { error: null, username: '', email: '', hasUsers });
+  });
+
+  router.post('/register', registrationLimiter, async (req, res) => {
+    if (!config.registrationEnabled) {
+      return res.status(404).render('login', {
+        error: 'Public registration is currently disabled.',
+        success: null,
+        username: ''
+      });
+    }
+    if (req.session?.user) {
+      if (req.session.user.emailVerified) return res.redirect('/');
+      return res.redirect(req.session.user.email ? '/verify-email/pending' : '/verify-email/setup');
+    }
+
+    const { username, password, confirm_password } = req.body;
+    const email = normalizeEmail(req.body.email);
+    const hasUsers = (await store.getUserCount()) > 0;
+    const renderError = (status, error) =>
+      res.status(status).render('register', { error, username, email, hasUsers });
+
+    if (!username || !email || !password || !confirm_password) {
+      return renderError(400, 'All fields are required.');
+    }
+    if (username.length < 3 || username.length > 30) {
+      return renderError(400, 'Username must be 3-30 characters.');
+    }
+    if (!/^[a-zA-Z0-9_]+$/.test(username)) {
+      return renderError(400, 'Username can only contain letters, numbers, and underscores.');
+    }
+    if (!isValidEmail(email)) {
+      return renderError(400, 'Enter a valid email address.');
+    }
+    if (password.length < 8) {
+      return renderError(400, 'Password must be at least 8 characters.');
+    }
+    if (password !== confirm_password) {
+      return renderError(400, 'Passwords do not match.');
+    }
+
+    const [existingUsername, existingEmail] = await Promise.all([
+      store.getUser(username),
+      store.getUserByEmail(email)
+    ]);
+    if (existingUsername || existingEmail) {
+      return renderError(409, 'That username or email is already registered.');
+    }
+
+    try {
+      const userId = await store.createUser(username, email, password);
+      const user = await store.getUserById(userId);
+      req.session.user = sessionUser(user);
+      try {
+        await emailVerification.send(user);
+      } catch {
+        return res.status(502).render('verify-email', {
+          mode: 'pending',
+          user,
+          email: user.email,
+          error: 'Your account was created, but the verification email could not be sent. Please try again.',
+          success: null,
+          retryAfter: 0
+        });
+      }
+      return res.redirect('/verify-email/pending?sent=1');
+    } catch (err) {
+      if (err.code === 'ER_DUP_ENTRY') {
+        return renderError(409, 'That username or email is already registered.');
+      }
+      throw err;
+    }
+  });
+
+  router.get('/verify-email/setup', async (req, res) => {
+    if (!req.session?.user) return res.redirect('/login');
+    const user = await store.getUserById(req.session.user.id);
+    if (!user) return req.session.destroy(() => res.redirect('/login'));
+    if (user.email_verified_at) return res.redirect('/');
+
+    res.render('verify-email', {
+      mode: 'setup',
+      user,
+      email: user.email || '',
+      error: null,
+      success: null,
+      retryAfter: 0
+    });
+  });
+
+  router.post('/verify-email/setup', verificationEmailLimiter, async (req, res) => {
+    if (!req.session?.user) return res.redirect('/login');
+    const email = normalizeEmail(req.body.email);
+    const user = await store.getUserById(req.session.user.id);
+    if (!user) return req.session.destroy(() => res.redirect('/login'));
+
+    if (!isValidEmail(email)) {
+      return res.status(400).render('verify-email', {
+        mode: 'setup',
+        user,
+        email,
+        error: 'Enter a valid email address.',
+        success: null,
+        retryAfter: 0
+      });
+    }
+    const existing = await store.getUserByEmail(email);
+    if (existing && existing.id !== user.id) {
+      return res.status(409).render('verify-email', {
+        mode: 'setup',
+        user,
+        email,
+        error: 'That email is already registered.',
+        success: null,
+        retryAfter: 0
+      });
+    }
+
+    let updatedUser;
+    try {
+      updatedUser = await store.setUserEmail(user.id, email);
+    } catch (err) {
+      if (err.code === 'ER_DUP_ENTRY') {
+        return res.status(409).render('verify-email', {
+          mode: 'setup',
+          user,
+          email,
+          error: 'That email is already registered.',
+          success: null,
+          retryAfter: 0
+        });
+      }
+      throw err;
+    }
+    req.session.user = sessionUser(updatedUser);
+    try {
+      await emailVerification.send(updatedUser);
+    } catch {
+      return res.status(502).render('verify-email', {
+        mode: 'pending',
+        user: updatedUser,
+        email: updatedUser.email,
+        error: 'The verification email could not be sent. Please try again.',
+        success: null,
+        retryAfter: 0
+      });
+    }
+    return res.redirect('/verify-email/pending?sent=1');
+  });
+
+  router.get('/verify-email/pending', async (req, res) => {
+    if (!req.session?.user) return res.redirect('/login');
+    const user = await store.getUserById(req.session.user.id);
+    if (!user) return req.session.destroy(() => res.redirect('/login'));
+    if (user.email_verified_at) return res.redirect('/');
+    if (!user.email) return res.redirect('/verify-email/setup');
+
+    const retryAfter = await store.getEmailVerificationRetryAfter(
+      user.id,
+      config.email.resendCooldownSeconds
+    );
+    res.render('verify-email', {
+      mode: 'pending',
+      user,
+      email: user.email,
+      error: null,
+      success: req.query.sent === '1' ? 'Verification email sent.' : null,
+      retryAfter
+    });
+  });
+
+  router.post('/verify-email/resend', verificationEmailLimiter, async (req, res) => {
+    if (!req.session?.user) return res.redirect('/login');
+    const user = await store.getUserById(req.session.user.id);
+    if (!user) return req.session.destroy(() => res.redirect('/login'));
+    if (user.email_verified_at) return res.redirect('/');
+    if (!user.email) return res.redirect('/verify-email/setup');
+
+    try {
+      await emailVerification.send(user);
+      return res.redirect('/verify-email/pending?sent=1');
+    } catch (err) {
+      const retryAfter = err.retryAfter || 0;
+      return res.status(err.code === 'VERIFICATION_COOLDOWN' ? 429 : 500).render('verify-email', {
+        mode: 'pending',
+        user,
+        email: user.email,
+        error:
+          err.code === 'VERIFICATION_COOLDOWN'
+            ? err.message
+            : 'The verification email could not be sent. Please try again.',
+        success: null,
+        retryAfter
+      });
+    }
+  });
+
+  router.get('/verify-email/confirm', async (req, res) => {
+    try {
+      const user = await emailVerification.confirm(req.query.token);
+      if (req.session?.user?.id === user.id) {
+        req.session.user = sessionUser(user);
+      }
+      return res.render('verify-email', {
+        mode: 'confirmed',
+        user: req.session?.user?.id === user.id ? user : null,
+        email: user.email,
+        error: null,
+        success: 'Email verified successfully.',
+        retryAfter: 0
+      });
+    } catch (err) {
+      return res.status(400).render('verify-email', {
+        mode: 'invalid',
+        user: null,
+        email: '',
+        error: err.message,
+        success: null,
+        retryAfter: 0
+      });
+    }
+  });
+
+  router.get('/logout', (req, res) => {
+    req.session.destroy(() => {
+      res.redirect('/login');
+    });
+  });
+
+  return router;
+}
+
+module.exports = { createAuthRouter, isValidEmail, normalizeEmail };

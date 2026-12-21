@@ -1,4 +1,4 @@
-document.addEventListener('DOMContentLoaded', function() {
+document.addEventListener('DOMContentLoaded', function () {
   // CodeMirror setup
   const textarea = document.getElementById('queryInput');
   let editor = null;
@@ -26,7 +26,7 @@ document.addEventListener('DOMContentLoaded', function() {
   const infoDiv = document.getElementById('queryInfo');
 
   function getQuery() {
-    return editor ? editor.getValue().trim() : (textarea ? textarea.value.trim() : '');
+    return editor ? editor.getValue().trim() : textarea ? textarea.value.trim() : '';
   }
 
   function setQuery(q) {
@@ -36,14 +36,14 @@ document.addEventListener('DOMContentLoaded', function() {
 
   // Run Query
   if (runBtn) {
-    runBtn.addEventListener('click', function() {
+    runBtn.addEventListener('click', function () {
       executeQuery(getQuery());
     });
   }
 
   // EXPLAIN
   if (explainBtn) {
-    explainBtn.addEventListener('click', function() {
+    explainBtn.addEventListener('click', function () {
       const q = getQuery();
       if (q) executeQuery('EXPLAIN ' + q);
     });
@@ -51,7 +51,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
   // Format SQL
   if (formatBtn) {
-    formatBtn.addEventListener('click', async function() {
+    formatBtn.addEventListener('click', async function () {
       const q = getQuery();
       if (!q) return;
       try {
@@ -74,8 +74,8 @@ document.addEventListener('DOMContentLoaded', function() {
 
   // Export dropdown
   if (exportBtn) {
-    document.querySelectorAll('.dropdown-item[data-format]').forEach(item => {
-      item.addEventListener('click', function(e) {
+    document.querySelectorAll('.dropdown-item[data-format]').forEach((item) => {
+      item.addEventListener('click', function (e) {
         e.preventDefault();
         exportQuery(this.dataset.format);
       });
@@ -85,11 +85,15 @@ document.addEventListener('DOMContentLoaded', function() {
   // Keyboard shortcut
   if (editor) {
     editor.setOption('extraKeys', {
-      'Ctrl-Enter': function() { executeQuery(getQuery()); },
-      'Cmd-Enter': function() { executeQuery(getQuery()); }
+      'Ctrl-Enter': function () {
+        executeQuery(getQuery());
+      },
+      'Cmd-Enter': function () {
+        executeQuery(getQuery());
+      }
     });
   } else if (textarea) {
-    textarea.addEventListener('keydown', function(e) {
+    textarea.addEventListener('keydown', function (e) {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
         executeQuery(getQuery());
@@ -112,7 +116,11 @@ document.addEventListener('DOMContentLoaded', function() {
       const resp = await fetch('/query/execute', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query, database: dbSelect.value, disableFK: document.getElementById('disableFK')?.checked })
+        body: JSON.stringify({
+          query,
+          database: dbSelect.value,
+          disableFK: document.getElementById('disableFK')?.checked
+        })
       });
       const data = await resp.json();
 
@@ -122,7 +130,8 @@ document.addEventListener('DOMContentLoaded', function() {
         exportBtn.disabled = true;
       } else {
         showMessage(data.results.message || 'Query executed successfully.', 'success');
-        infoDiv.textContent = data.results.affectedRows + ' row(s) returned in ' + data.results.elapsed + 'ms';
+        infoDiv.textContent =
+          data.results.affectedRows + ' row(s) returned in ' + data.results.elapsed + 'ms';
         exportBtn.disabled = false;
         renderResults(data.results);
         addToHistory(query);
@@ -175,21 +184,31 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     let html = '<table class="table table-bordered table-striped table-sm"><thead class="table-dark"><tr>';
-    results.columns.forEach(col => {
+    results.columns.forEach((col) => {
       html += '<th>' + escapeHtml(col) + '</th>';
     });
     html += '</tr></thead><tbody>';
 
     if (results.rows.length === 0) {
-      html += '<tr><td colspan="' + results.columns.length + '" class="text-center text-muted">Empty result set</td></tr>';
+      html +=
+        '<tr><td colspan="' +
+        results.columns.length +
+        '" class="text-center text-muted">Empty result set</td></tr>';
     } else {
-      results.rows.forEach(row => {
+      results.rows.forEach((row) => {
         html += '<tr>';
-        results.columns.forEach(col => {
+        results.columns.forEach((col) => {
           const val = row[col];
           const display = val === null ? '<NULL>' : String(val);
           const cls = val === null ? 'text-muted fst-italic' : '';
-          html += '<td class="cell-overflow ' + cls + '" title="' + escapeHtml(display) + '">' + escapeHtml(display) + '</td>';
+          html +=
+            '<td class="cell-overflow ' +
+            cls +
+            '" title="' +
+            escapeHtml(display) +
+            '">' +
+            escapeHtml(display) +
+            '</td>';
         });
         html += '</tr>';
       });
@@ -209,12 +228,14 @@ document.addEventListener('DOMContentLoaded', function() {
   function getHistory() {
     try {
       return JSON.parse(localStorage.getItem('queryHistory') || '[]');
-    } catch { return []; }
+    } catch {
+      return [];
+    }
   }
 
   function addToHistory(query) {
     let history = getHistory();
-    history = history.filter(h => h !== query);
+    history = history.filter((h) => h !== query);
     history.unshift(query);
     if (history.length > 20) history = history.slice(0, 20);
     localStorage.setItem('queryHistory', JSON.stringify(history));
@@ -226,7 +247,7 @@ document.addEventListener('DOMContentLoaded', function() {
     if (!list) return;
     const history = getHistory();
     list.innerHTML = '';
-    history.forEach((q, i) => {
+    history.forEach((q) => {
       const li = document.createElement('li');
       const a = document.createElement('a');
       a.href = '#';
@@ -234,7 +255,7 @@ document.addEventListener('DOMContentLoaded', function() {
       a.style.fontSize = '12px';
       a.textContent = q.length > 40 ? q.substring(0, 40) + '...' : q;
       a.title = q;
-      a.addEventListener('click', function(e) {
+      a.addEventListener('click', function (e) {
         e.preventDefault();
         setQuery(q);
       });
