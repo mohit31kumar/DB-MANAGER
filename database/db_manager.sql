@@ -26,8 +26,9 @@ CREATE TABLE IF NOT EXISTS `connections` (
   `port` int DEFAULT 3306,
   `username` varchar(255) NOT NULL,
   `password` text NOT NULL,
+  `password_format` varchar(32) NOT NULL DEFAULT 'plaintext',
   `database_name` varchar(255) DEFAULT '',
-  `ssl` tinyint(1) DEFAULT 0,
+  `ssl` tinyint(1) DEFAULT 1,
   `db_type` varchar(20) DEFAULT 'mysql',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
@@ -58,4 +59,22 @@ CREATE TABLE IF NOT EXISTS `email_verification_tokens` (
   UNIQUE KEY `uq_email_verification_token_hash` (`token_hash`),
   KEY `idx_email_verification_user_created` (`user_id`, `created_at`),
   CONSTRAINT `fk_email_verification_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `app_sessions` (
+  `sid` varchar(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `data` longtext NOT NULL,
+  `expires_at` datetime NOT NULL,
+  PRIMARY KEY (`sid`),
+  KEY `idx_app_sessions_expires` (`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `auth_lockouts` (
+  `scope_type` varchar(16) NOT NULL,
+  `scope_key` varchar(255) NOT NULL,
+  `failed_count` int NOT NULL DEFAULT 0,
+  `locked_until` datetime DEFAULT NULL,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`scope_type`, `scope_key`),
+  KEY `idx_auth_lockouts_expiry` (`locked_until`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

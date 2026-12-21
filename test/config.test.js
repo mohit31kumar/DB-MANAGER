@@ -30,6 +30,7 @@ test('accepts a valid production configuration', () => {
     NODE_ENV: 'production',
     APP_BASE_URL: 'https://db.example.com',
     SESSION_SECRET: 'a'.repeat(48),
+    CREDENTIAL_ENCRYPTION_KEYS: `v1:${Buffer.alloc(32, 1).toString('base64')}`,
     EMAIL_DELIVERY_MODE: 'smtp',
     SMTP_HOST: 'smtp.example.com',
     SMTP_FROM: 'DB Manager <no-reply@example.com>'

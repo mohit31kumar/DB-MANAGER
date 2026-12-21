@@ -50,7 +50,7 @@
         </div>
         <div class="col-md-4">
           <label class="form-label">Password</label>
-          <input type="password" class="form-control" name="password" value="<%= conn.password %>" id="connPass">
+          <input type="password" class="form-control" name="password" value="" id="connPass" autocomplete="new-password" placeholder="Leave blank to keep the saved password">
         </div>
         <div class="col-md-4">
           <label class="form-label">Default Database (optional)</label>
@@ -58,9 +58,11 @@
         </div>
         <div class="col-md-12">
           <div class="form-check form-switch">
-            <input class="form-check-input" type="checkbox" name="ssl" id="connSsl" value="on" <%= conn.ssl ? 'checked' : '' %>>
-            <label class="form-check-label" for="connSsl">Use SSL/TLS Connection</label>
+            <input type="hidden" name="ssl" value="on">
+            <input class="form-check-input" type="checkbox" id="connSsl" checked disabled>
+            <label class="form-check-label" for="connSsl">Use verified SSL/TLS connection</label>
           </div>
+          <small class="text-muted">Required. The server certificate must be trusted and valid for the database hostname.</small>
         </div>
       </div>
       <div class="mt-4 d-flex gap-2">
@@ -104,7 +106,7 @@ document.getElementById('parseBtn').addEventListener('click', function() {
   document.getElementById('connUser').value = result.user || '';
   document.getElementById('connPass').value = result.password || '';
   document.getElementById('connDb').value = result.database || '';
-  document.getElementById('connSsl').checked = !!result.ssl;
+  document.getElementById('connSsl').checked = true;
 });
 
 document.getElementById('testBtn').addEventListener('click', async function() {

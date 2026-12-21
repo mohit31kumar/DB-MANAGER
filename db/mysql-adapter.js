@@ -23,7 +23,7 @@ function getPoolConfig(config) {
   };
 
   if (config.ssl === true || config.ssl === 1 || config.ssl === 'true') {
-    poolConfig.ssl = { rejectUnauthorized: false, servername: config.servername || config.host };
+    poolConfig.ssl = { rejectUnauthorized: true, servername: config.servername || config.host };
   }
 
   return poolConfig;

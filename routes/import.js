@@ -10,7 +10,7 @@ router.use((req, res, next) => {
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024 },
+  limits: { fileSize: parseInt(process.env.UPLOAD_LIMIT_BYTES || String(10 * 1024 * 1024), 10) },
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
     if (ext === '.sql' || ext === '.csv') {

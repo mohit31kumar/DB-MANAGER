@@ -49,7 +49,7 @@ _Import SQL dumps and CSV files, export results in multiple formats._
 - Connect to multiple MySQL/MariaDB and PostgreSQL databases simultaneously
 - Add, edit, delete database connections
 - Connection string auto-parse (supports `mysql://`, `postgres://`/`postgresql://`, JDBC, and simple formats)
-- SSL/TLS auto-detection for cloud databases (TiDB Cloud, AWS RDS, Google Cloud SQL)
+- Verified TLS connections for cloud databases (TiDB Cloud, AWS RDS, Google Cloud SQL)
 - Per-user isolated connections
 
 ### User Management
@@ -58,7 +58,8 @@ _Import SQL dumps and CSV files, export results in multiple formats._
 - SMTP verification links with expiry, one-time tokens, cooldowns, and request limits
 - Per-user connection storage (MySQL)
 - Password hashing with bcrypt
-- Session-based authentication
+- Persistent MySQL-backed sessions
+- Five-attempt login lockout by username and IP
 
 ### Hosted-Service Network Safety
 
@@ -211,6 +212,17 @@ APP_BASE_URL=http://localhost:3000
 APP_PORT=3000
 SESSION_SECRET=replace-with-at-least-32-random-characters
 REGISTRATION_ENABLED=true
+SESSION_TTL_HOURS=24
+CSRF_ENABLED=true
+AUTH_MAX_FAILED_ATTEMPTS=5
+AUTH_LOCKOUT_MINUTES=15
+REQUEST_BODY_LIMIT=100kb
+UPLOAD_LIMIT_BYTES=10485760
+
+# Encrypt saved database credentials (generate with: openssl rand -base64 32)
+CREDENTIAL_ENCRYPTION_CURRENT_VERSION=v1
+CREDENTIAL_ENCRYPTION_KEYS=v1:replace-with-a-base64-encoded-32-byte-key
+DATABASE_TLS_REQUIRED=true
 
 # Internal MySQL database for app data
 INTERNAL_DB_HOST=localhost
@@ -220,6 +232,7 @@ INTERNAL_DB_PASSWORD=
 INTERNAL_DB_NAME=db_manager
 # Set INTERNAL_DB_SSL=true if your MySQL server requires SSL (e.g., TiDB Cloud, AWS RDS)
 INTERNAL_DB_SSL=false
+INTERNAL_DB_SSL_CA=
 
 # Email verification (use log only for local development)
 EMAIL_DELIVERY_MODE=log
@@ -233,8 +246,17 @@ SMTP_PASSWORD=
 SMTP_FROM="DB Manager <no-reply@example.com>"
 ```
 
-Production requires `APP_BASE_URL` to use HTTPS, a session secret of at least 32 characters,
-`EMAIL_DELIVERY_MODE=smtp`, and valid SMTP host/from settings.
+Production requires `APP_BASE_URL` to use HTTPS, a session secret of at least 32 characters, an
+explicit credential-encryption key ring, CSRF and database TLS enforcement, SMTP delivery, and
+valid SMTP host/from settings.
+
+When rotating credential keys, add the new version first and retain older keys until startup has
+reencrypted every stored credential. For example:
+
+```env
+CREDENTIAL_ENCRYPTION_CURRENT_VERSION=v2
+CREDENTIAL_ENCRYPTION_KEYS=v2:NEW_BASE64_KEY,v1:OLD_BASE64_KEY
+```
 
 ## Architecture
 
@@ -293,19 +315,23 @@ db-manager/
 
 - Passwords hashed with **bcrypt**
 - Email addresses verified through one-time, expiring, hashed tokens
-- **Session-based authentication** via express-session
+- Saved database passwords encrypted with versioned **AES-256-GCM** keys
+- Persistent MySQL-backed sessions with secure production cookies
+- Synchronizer-token CSRF protection on state-changing requests
+- Username and IP login lockouts after repeated failures
 - **Per-user isolated connections** — users only see their own databases
-- Optional **SSL/TLS** for secure connections to cloud databases
+- Mandatory certificate-verified **TLS** for user-managed database connections
 - Private, local, link-local, reserved, and metadata database targets are blocked
+- Helmet security headers and bounded JSON, form, and upload request sizes
 
-> Saved database passwords are still stored in plaintext in the Phase 0 codebase. Credential
-> encryption, persistent sessions, CSRF protection, and strict TLS verification are planned for
-> the next security phase. Do not treat this release as production-ready until that phase is complete.
+Existing plaintext credentials are encrypted automatically during the Phase 1 startup migration.
+Existing saved connections without TLS remain blocked until they are edited and saved with TLS.
 
 ## FAQ / Troubleshooting
 
 **My cloud database (TiDB Cloud / AWS RDS / Google Cloud SQL) won't connect.**
-Enable the **Use SSL/TLS Connection** option when saving the connection. DB Manager auto-detects whether the server requires or rejects SSL.
+Confirm that the server supports TLS and presents a certificate trusted by Node.js for the database
+hostname. DB Manager does not downgrade to plaintext or accept untrusted certificates.
 
 **I get an error after pasting my connection string.**
 Make sure the format is one of `mysql://user:pass@host:port/db`, `jdbc:mysql://...`, or `user:pass@host:port/db`, then click **Test Connection** before saving.

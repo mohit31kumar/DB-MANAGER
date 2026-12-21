@@ -9,6 +9,9 @@ const INTERNAL_DB_USER = process.env.INTERNAL_DB_USER || 'root';
 const INTERNAL_DB_PASSWORD = process.env.INTERNAL_DB_PASSWORD || '';
 const INTERNAL_DB_NAME = process.env.INTERNAL_DB_NAME || 'db_manager';
 const INTERNAL_DB_SSL = process.env.INTERNAL_DB_SSL === 'true' || process.env.INTERNAL_DB_SSL === 1;
+const INTERNAL_DB_SSL_CA = (process.env.INTERNAL_DB_SSL_CA || '').replace(/\\n/g, '\n');
+
+let credentialCrypto = null;
 
 const pool = mysql.createPool({
   host: INTERNAL_DB_HOST,
@@ -21,7 +24,9 @@ const pool = mysql.createPool({
   queueLimit: 0,
   dateStrings: true,
   connectTimeout: 10000,
-  ssl: INTERNAL_DB_SSL ? { rejectUnauthorized: false } : undefined
+  ssl: INTERNAL_DB_SSL
+    ? { rejectUnauthorized: true, ...(INTERNAL_DB_SSL_CA ? { ca: INTERNAL_DB_SSL_CA } : {}) }
+    : undefined
 });
 
 const USERS_DB_PATH = path.join(__dirname, 'users.db');
@@ -79,8 +84,9 @@ async function ensureSchema() {
       port INT DEFAULT 3306,
       username VARCHAR(255) NOT NULL,
       password TEXT NOT NULL,
+      password_format VARCHAR(32) NOT NULL DEFAULT 'plaintext',
       database_name VARCHAR(255) DEFAULT '',
-      \`ssl\` TINYINT(1) DEFAULT 0,
+      \`ssl\` TINYINT(1) DEFAULT 1,
       db_type VARCHAR(20) DEFAULT 'mysql',
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -89,6 +95,17 @@ async function ensureSchema() {
 
   try {
     await pool.query(`ALTER TABLE connections ADD COLUMN db_type VARCHAR(20) DEFAULT 'mysql'`);
+  } catch (err) {
+    if (err.code !== 'ER_DUP_FIELDNAME' && !err.message.includes('Duplicate column name')) {
+      throw err;
+    }
+  }
+
+  try {
+    await pool.query(
+      `ALTER TABLE connections
+       ADD COLUMN password_format VARCHAR(32) NOT NULL DEFAULT 'plaintext' AFTER password`
+    );
   } catch (err) {
     if (err.code !== 'ER_DUP_FIELDNAME' && !err.message.includes('Duplicate column name')) {
       throw err;
@@ -117,6 +134,37 @@ async function ensureSchema() {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       INDEX idx_email_verification_user_created (user_id, created_at),
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS app_sessions (
+      sid VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+      data LONGTEXT NOT NULL,
+      expires_at DATETIME NOT NULL,
+      INDEX idx_app_sessions_expires (expires_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+  `);
+  const [sessionIdColumns] = await pool.query(
+    `SELECT COLLATION_NAME
+     FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'app_sessions' AND COLUMN_NAME = 'sid'`
+  );
+  if (sessionIdColumns[0]?.COLLATION_NAME !== 'ascii_bin') {
+    await pool.query(
+      'ALTER TABLE app_sessions MODIFY sid VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL'
+    );
+  }
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS auth_lockouts (
+      scope_type VARCHAR(16) NOT NULL,
+      scope_key VARCHAR(255) NOT NULL,
+      failed_count INT NOT NULL DEFAULT 0,
+      locked_until DATETIME NULL,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (scope_type, scope_key),
+      INDEX idx_auth_lockouts_expiry (locked_until)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
   `);
 }
@@ -163,14 +211,15 @@ async function migrateFromSqliteIfNeeded() {
 
     for (const conn of connections) {
       await connection.execute(
-        'INSERT INTO connections (user_id, name, host, port, username, password, database_name, `ssl`, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO connections (user_id, name, host, port, username, password, password_format, database_name, `ssl`, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
           userMap.get(conn.user_id) || conn.user_id,
           conn.name,
           conn.host,
           conn.port || 3306,
           conn.username,
-          conn.password,
+          credentialCrypto.encrypt(conn.password),
+          'aes-256-gcm',
           conn.database_name || '',
           conn.ssl ? 1 : 0,
           conn.created_at
@@ -195,9 +244,38 @@ async function migrateFromSqliteIfNeeded() {
   }
 }
 
-async function initialize() {
+async function migrateConnectionCredentials() {
+  const [rows] = await pool.query('SELECT id, password, password_format FROM connections');
+  let migrated = 0;
+  for (const row of rows) {
+    const encrypted = row.password_format === 'aes-256-gcm';
+    if (encrypted && !credentialCrypto.needsRotation(row.password)) continue;
+    const plaintext = encrypted ? credentialCrypto.decrypt(row.password) : String(row.password ?? '');
+    await pool.execute("UPDATE connections SET password = ?, password_format = 'aes-256-gcm' WHERE id = ?", [
+      credentialCrypto.encrypt(plaintext),
+      row.id
+    ]);
+    migrated++;
+  }
+  return migrated;
+}
+
+async function initialize(options = {}) {
+  credentialCrypto = options.credentialCrypto || credentialCrypto;
+  if (!credentialCrypto) {
+    throw new Error('Credential encryption must be configured before initializing the store.');
+  }
   await ensureSchema();
   await migrateFromSqliteIfNeeded();
+  await migrateConnectionCredentials();
+  await pool.query('DELETE FROM app_sessions WHERE expires_at <= NOW()');
+  await pool.query(
+    'DELETE FROM auth_lockouts WHERE locked_until IS NOT NULL AND locked_until < DATE_SUB(NOW(), INTERVAL 1 DAY)'
+  );
+}
+
+function getPool() {
+  return pool;
 }
 
 function getUserCount() {
@@ -336,18 +414,77 @@ function verifyPassword(plainPassword, hash) {
   return bcrypt.compareSync(plainPassword, hash);
 }
 
+function loginScopes(username, ip) {
+  return [
+    [
+      'username',
+      String(username || '')
+        .trim()
+        .toLowerCase()
+    ],
+    ['ip', String(ip || 'unknown').slice(0, 255)]
+  ];
+}
+
+async function getLoginLockout(username, ip) {
+  const scopes = loginScopes(username, ip);
+  const [rows] = await pool.execute(
+    `SELECT MAX(GREATEST(0, TIMESTAMPDIFF(SECOND, NOW(), locked_until))) AS retry_after
+     FROM auth_lockouts
+     WHERE (scope_type = ? AND scope_key = ?) OR (scope_type = ? AND scope_key = ?)`,
+    [scopes[0][0], scopes[0][1], scopes[1][0], scopes[1][1]]
+  );
+  const retryAfter = Number(rows[0]?.retry_after || 0);
+  return { locked: retryAfter > 0, retryAfter };
+}
+
+async function recordLoginFailure(username, ip, maxAttempts, lockoutMinutes) {
+  for (const [scopeType, scopeKey] of loginScopes(username, ip)) {
+    await pool.execute(
+      `INSERT INTO auth_lockouts
+        (scope_type, scope_key, failed_count, locked_until, updated_at)
+       VALUES (?, ?, 1, NULL, NOW())
+       ON DUPLICATE KEY UPDATE
+         failed_count = IF(
+           updated_at <= DATE_SUB(NOW(), INTERVAL ? MINUTE)
+             OR (locked_until IS NOT NULL AND locked_until <= NOW()),
+           1,
+           failed_count + 1
+         ),
+         locked_until = IF(
+           failed_count >= ?,
+           DATE_ADD(NOW(), INTERVAL ? MINUTE),
+           NULL
+         ),
+         updated_at = NOW()`,
+      [scopeType, scopeKey, lockoutMinutes, maxAttempts, lockoutMinutes]
+    );
+  }
+  return getLoginLockout(username, ip);
+}
+
+function clearLoginFailures(username, ip) {
+  const scopes = loginScopes(username, ip);
+  return pool.execute(
+    `DELETE FROM auth_lockouts
+     WHERE (scope_type = ? AND scope_key = ?) OR (scope_type = ? AND scope_key = ?)`,
+    [scopes[0][0], scopes[0][1], scopes[1][0], scopes[1][1]]
+  );
+}
+
 function addConnection(userId, data) {
   const dbType = data.db_type || detectDbType(data.host, data.database) || 'mysql';
   return pool
     .query(
-      'INSERT INTO connections (user_id, name, host, port, username, password, database_name, `ssl`, db_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO connections (user_id, name, host, port, username, password, password_format, database_name, `ssl`, db_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         userId,
         data.name,
         data.host,
         data.port || (dbType === 'postgres' ? 5432 : 3306),
         data.user,
-        data.password,
+        credentialCrypto.encrypt(data.password),
+        'aes-256-gcm',
         data.database || '',
         data.ssl ? 1 : 0,
         dbType
@@ -356,34 +493,52 @@ function addConnection(userId, data) {
     .then(([result]) => result.insertId);
 }
 
-function getUserConnections(userId) {
-  return pool
-    .query('SELECT * FROM connections WHERE user_id = ? ORDER BY created_at DESC', [userId])
-    .then(([rows]) => rows);
+function sanitizeConnection(row, includePassword) {
+  if (!row) return null;
+  const connection = { ...row };
+  if (includePassword) {
+    connection.password =
+      row.password_format === 'aes-256-gcm'
+        ? credentialCrypto.decrypt(row.password)
+        : String(row.password ?? '');
+  } else delete connection.password;
+  return connection;
 }
 
-function getConnectionById(userId, connId) {
+function getUserConnections(userId, includePassword = false) {
+  return pool
+    .query('SELECT * FROM connections WHERE user_id = ? ORDER BY created_at DESC', [userId])
+    .then(([rows]) => rows.map((row) => sanitizeConnection(row, includePassword)));
+}
+
+function getConnectionById(userId, connId, includePassword = false) {
   return pool
     .query('SELECT * FROM connections WHERE id = ? AND user_id = ?', [connId, userId])
-    .then(([rows]) => rows[0] || null);
+    .then(([rows]) => sanitizeConnection(rows[0], includePassword));
 }
 
 function updateConnection(userId, connId, data) {
   const dbType = data.db_type || 'mysql';
+  const passwordClause =
+    data.password === undefined || data.password === ''
+      ? ''
+      : ", password = ?, password_format = 'aes-256-gcm'";
+  const values = [
+    data.name,
+    data.host,
+    data.port || (dbType === 'postgres' ? 5432 : 3306),
+    data.user,
+    data.database || '',
+    data.ssl ? 1 : 0,
+    dbType
+  ];
+  if (passwordClause) values.push(credentialCrypto.encrypt(data.password));
+  values.push(connId, userId);
   return pool.query(
-    'UPDATE connections SET name = ?, host = ?, port = ?, username = ?, password = ?, database_name = ?, `ssl` = ?, db_type = ? WHERE id = ? AND user_id = ?',
-    [
-      data.name,
-      data.host,
-      data.port || (dbType === 'postgres' ? 5432 : 3306),
-      data.user,
-      data.password,
-      data.database || '',
-      data.ssl ? 1 : 0,
-      dbType,
-      connId,
-      userId
-    ]
+    `UPDATE connections
+     SET name = ?, host = ?, port = ?, username = ?, database_name = ?, \`ssl\` = ?, db_type = ?${passwordClause}
+     WHERE id = ? AND user_id = ?`,
+    values
   );
 }
 
@@ -481,6 +636,7 @@ function detectDbType(_host, _database) {
 
 module.exports = {
   initialize,
+  getPool,
   testInternalConnection,
   getUserCount,
   createUser,
@@ -489,6 +645,9 @@ module.exports = {
   getUserByEmail,
   setUserEmail,
   verifyPassword,
+  getLoginLockout,
+  recordLoginFailure,
+  clearLoginFailures,
   createEmailVerificationToken,
   getEmailVerificationRetryAfter,
   invalidateEmailVerificationTokens,

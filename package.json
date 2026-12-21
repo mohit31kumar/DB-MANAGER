@@ -27,6 +27,7 @@
     "express": "^5.2.1",
     "express-rate-limit": "^8.7.6",
     "express-session": "^1.19.0",
+    "helmet": "^9.0.0",
     "ipaddr.js": "^2.5.0",
     "multer": "^2.2.0",
     "mysql2": "^3.22.5",

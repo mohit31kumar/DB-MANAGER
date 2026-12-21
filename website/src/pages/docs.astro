@@ -76,8 +76,8 @@ cd DB-MANAGER`}
               </button>
             </div>
             <p>
-              Edit <code>.env</code> with your settings — <code>SESSION_SECRET</code>,
-              <code>APP_PORT</code>, and your internal MySQL credentials.
+              Edit <code>.env</code> with your session, credential-encryption, SMTP, and internal
+              MySQL settings.
             </p>
           </li>
           <li>
@@ -95,7 +95,7 @@ cd DB-MANAGER`}
         <h3>First Run</h3>
         <ol class="steps">
           <li>Open <code>http://localhost:3000</code> in your browser</li>
-          <li>Create your account on the registration page</li>
+          <li>Create your account and verify your email address</li>
           <li>Add your first database connection — or paste a connection string</li>
           <li>Start managing your databases!</li>
         </ol>
@@ -103,8 +103,8 @@ cd DB-MANAGER`}
         <div class="callout">
           <span class="ic"><Icon name="info" size={18} /></span>
           <span>
-            <strong>Tip:</strong> On first run you are the admin user. Subsequent users register
-            normally and manage their own connections.
+            <strong>Tip:</strong> Registration is public. Each verified user manages only their own
+            saved connections.
           </span>
         </div>
       </section>
@@ -219,8 +219,19 @@ postgresql://user:password@host:port/dbname"
 
         <div class="code-block" data-code-block>
           <Code
-            code={`SESSION_SECRET=your-secret-key-here
+            code={`NODE_ENV=development
+APP_BASE_URL=http://localhost:3000
+SESSION_SECRET=replace-with-at-least-32-random-characters
 APP_PORT=3000
+SESSION_TTL_HOURS=24
+CSRF_ENABLED=true
+AUTH_MAX_FAILED_ATTEMPTS=5
+AUTH_LOCKOUT_MINUTES=15
+
+# Generate with: openssl rand -base64 32
+CREDENTIAL_ENCRYPTION_CURRENT_VERSION=v1
+CREDENTIAL_ENCRYPTION_KEYS=v1:BASE64_32_BYTE_KEY
+DATABASE_TLS_REQUIRED=true
 
 # Internal MySQL database for app data
 INTERNAL_DB_HOST=localhost
@@ -242,7 +253,9 @@ INTERNAL_DB_SSL=false`}
 
         <h3>Environment variables</h3>
         <ul>
-          <li><code>SESSION_SECRET</code> — secret key used to sign session cookies. Set a long, random value.</li>
+          <li><code>SESSION_SECRET</code> — secret used to sign persistent session cookies.</li>
+          <li><code>CREDENTIAL_ENCRYPTION_KEYS</code> — versioned AES-256-GCM key ring for saved database credentials.</li>
+          <li><code>DATABASE_TLS_REQUIRED</code> — keeps certificate-verified database TLS mandatory.</li>
           <li><code>APP_PORT</code> — port the web server listens on (default <code>3000</code>).</li>
           <li><code>INTERNAL_DB_HOST</code> / <code>INTERNAL_DB_PORT</code> — host and port of the MySQL server that stores app data.</li>
           <li><code>INTERNAL_DB_USER</code> / <code>INTERNAL_DB_PASSWORD</code> — credentials for the internal MySQL user.</li>
@@ -255,17 +268,20 @@ INTERNAL_DB_SSL=false`}
         <h2>Security</h2>
         <p>DB Manager is designed to keep each user's saved connections private.</p>
         <ul>
-          <li>Passwords are hashed with <strong>bcrypt</strong> — never stored in plain text.</li>
-          <li>Sessions are signed with <code>SESSION_SECRET</code> from your <code>.env</code>.</li>
+          <li>Account passwords are hashed with <strong>bcrypt</strong>.</li>
+          <li>Saved database passwords are encrypted with versioned <strong>AES-256-GCM</strong> keys.</li>
+          <li>Sessions persist in MySQL and unsafe requests require a CSRF token.</li>
+          <li>Repeated login failures lock both the username and source IP temporarily.</li>
           <li>Connections are isolated per user; each account only sees the databases it added.</li>
-          <li>Optional <strong>SSL/TLS</strong> for encrypted connections to cloud databases.</li>
+          <li>Database connections require certificate-verified <strong>TLS</strong>.</li>
+          <li>Private, loopback, link-local, and metadata network targets are blocked.</li>
         </ul>
 
         <div class="callout">
           <span class="ic"><Icon name="shield" size={18} /></span>
           <span>
-            <strong>Before deploying publicly:</strong> set a long random
-            <code>SESSION_SECRET</code>, terminate TLS in front of the app, and keep the app
+            <strong>Before deploying publicly:</strong> generate unique session and encryption
+            secrets, configure SMTP, terminate HTTPS in front of the app, and keep the internal
             database on a restricted network.
           </span>
         </div>

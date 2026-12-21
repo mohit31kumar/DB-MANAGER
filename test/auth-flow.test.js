@@ -27,6 +27,13 @@ function createFakeStore(initialUsers = []) {
     verifyPassword(password, hash) {
       return password === hash;
     },
+    async getLoginLockout() {
+      return { locked: false, retryAfter: 0 };
+    },
+    async recordLoginFailure() {
+      return { locked: false, retryAfter: 0 };
+    },
+    async clearLoginFailures() {},
     async createUser(username, email, password) {
       const id = users.length + 1;
       users.push({
@@ -51,8 +58,12 @@ function createFakeStore(initialUsers = []) {
     async getUserConnections(userId) {
       return connections.filter((conn) => conn.user_id === userId);
     },
-    async getConnectionById(userId, connectionId) {
-      return connections.find((conn) => conn.user_id === userId && conn.id === connectionId) || null;
+    async getConnectionById(userId, connectionId, includePassword = false) {
+      const connection = connections.find((conn) => conn.user_id === userId && conn.id === connectionId);
+      if (!connection) return null;
+      const result = { ...connection };
+      if (!includePassword) delete result.password;
+      return result;
     },
     async deleteConnection(userId, connectionId) {
       const index = connections.findIndex((conn) => conn.user_id === userId && conn.id === connectionId);
@@ -61,11 +72,14 @@ function createFakeStore(initialUsers = []) {
   };
 }
 
-function createTestApp(store, sentUsers = []) {
+function createTestApp(store, sentUsers = [], options = {}) {
   const config = {
     isProduction: false,
     sessionSecret: 'test-session-secret',
     registrationEnabled: true,
+    session: { ttlHours: 24 },
+    auth: { maxFailedAttempts: 5, lockoutMinutes: 15 },
+    security: { csrfEnabled: options.csrfEnabled === true },
     email: { resendCooldownSeconds: 60 }
   };
   const db = {
@@ -224,4 +238,124 @@ test('anonymous users are redirected away from query execution routes', async ()
 
   assert.equal(response.status, 302);
   assert.equal(response.headers.location, '/register');
+});
+
+test('locks username and IP authentication after five failed attempts', async () => {
+  const store = createFakeStore([
+    {
+      id: 1,
+      username: 'locked_user',
+      email: 'locked@example.com',
+      password_hash: 'correct-password',
+      email_verified_at: '2026-12-20 10:00:00'
+    }
+  ]);
+  let failures = 0;
+  store.getLoginLockout = async () => ({ locked: failures >= 5, retryAfter: failures >= 5 ? 900 : 0 });
+  store.recordLoginFailure = async () => {
+    failures++;
+    return { locked: failures >= 5, retryAfter: failures >= 5 ? 900 : 0 };
+  };
+  const agent = request.agent(createTestApp(store));
+
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    const response = await agent
+      .post('/login')
+      .type('form')
+      .send({ username: 'locked_user', password: 'wrong-password' });
+    assert.equal(response.status, 401);
+  }
+
+  const lockedResponse = await agent
+    .post('/login')
+    .type('form')
+    .send({ username: 'locked_user', password: 'wrong-password' });
+  assert.equal(lockedResponse.status, 429);
+  assert.equal(lockedResponse.headers['retry-after'], '900');
+
+  const blockedResponse = await agent
+    .post('/login')
+    .type('form')
+    .send({ username: 'locked_user', password: 'correct-password' });
+  assert.equal(blockedResponse.status, 429);
+  assert.equal(failures, 5);
+});
+
+test('applies browser security headers without exposing Express', async () => {
+  const response = await request(createTestApp(createFakeStore())).get('/health');
+
+  assert.equal(response.status, 200);
+  assert.equal(response.headers['x-powered-by'], undefined);
+  assert.match(response.headers['content-security-policy'], /default-src 'self'/);
+  assert.equal(response.headers['x-content-type-options'], 'nosniff');
+});
+
+test('does not render a saved database password on the edit page', async () => {
+  const store = createFakeStore([
+    {
+      id: 1,
+      username: 'owner',
+      email: 'owner@example.com',
+      password_hash: 'password123',
+      email_verified_at: '2026-12-20 10:00:00'
+    }
+  ]);
+  store.connections.push({
+    id: 10,
+    user_id: 1,
+    name: 'Protected connection',
+    host: 'db.example.com',
+    port: 3306,
+    username: 'db_user',
+    password: 'never-render-this-secret',
+    database_name: 'app',
+    ssl: 1,
+    db_type: 'mysql'
+  });
+  const agent = request.agent(createTestApp(store));
+  await agent.post('/login').type('form').send({ username: 'owner', password: 'password123' });
+
+  const response = await agent.get('/connections/10/edit');
+  assert.equal(response.status, 200);
+  assert.doesNotMatch(response.text, /never-render-this-secret/);
+  assert.match(response.text, /Leave blank to keep the saved password/);
+});
+
+test('refuses production startup without a persistent session store', () => {
+  assert.throws(
+    () =>
+      createApp({
+        config: { isProduction: true, session: { ttlHours: 24 }, security: { csrfEnabled: true } },
+        store: {},
+        db: {},
+        emailVerification: {}
+      }),
+    /persistent session store/
+  );
+});
+
+test('integrates CSRF tokens into public registration', async () => {
+  const store = createFakeStore();
+  const agent = request.agent(createTestApp(store, [], { csrfEnabled: true }));
+  const registrationPage = await agent.get('/register');
+  const token = registrationPage.text.match(/name="csrf-token" content="([^"]+)"/)?.[1];
+  assert.ok(token);
+
+  const rejected = await agent.post('/register').type('form').send({
+    username: 'csrf_user',
+    email: 'csrf@example.com',
+    password: 'password123',
+    confirm_password: 'password123'
+  });
+  assert.equal(rejected.status, 403);
+
+  const accepted = await agent.post('/register').type('form').send({
+    _csrf: token,
+    username: 'csrf_user',
+    email: 'csrf@example.com',
+    password: 'password123',
+    confirm_password: 'password123'
+  });
+  assert.equal(accepted.status, 302);
+  assert.equal(accepted.headers.location, '/verify-email/pending?sent=1');
 });

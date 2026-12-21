@@ -1,5 +1,7 @@
 'use strict';
 
+const DEVELOPMENT_CREDENTIAL_KEY = 'v1:ZGItbWFuYWdlci1kZXYta2V5LTMyLWJ5dGVzLTAwMDA=';
+
 function parseBoolean(value, fallback = false) {
   if (value === undefined || value === null || value === '') return fallback;
   return ['1', 'true', 'yes', 'on'].includes(String(value).trim().toLowerCase());
@@ -25,6 +27,24 @@ function loadConfig(env = process.env) {
     appBaseUrl,
     sessionSecret: env.SESSION_SECRET || '',
     registrationEnabled: parseBoolean(env.REGISTRATION_ENABLED, true),
+    requestBodyLimit: env.REQUEST_BODY_LIMIT || '100kb',
+    uploadLimitBytes: parsePositiveInteger(env.UPLOAD_LIMIT_BYTES, 10 * 1024 * 1024, 'UPLOAD_LIMIT_BYTES'),
+    session: {
+      ttlHours: parsePositiveInteger(env.SESSION_TTL_HOURS, 24, 'SESSION_TTL_HOURS')
+    },
+    auth: {
+      maxFailedAttempts: parsePositiveInteger(env.AUTH_MAX_FAILED_ATTEMPTS, 5, 'AUTH_MAX_FAILED_ATTEMPTS'),
+      lockoutMinutes: parsePositiveInteger(env.AUTH_LOCKOUT_MINUTES, 15, 'AUTH_LOCKOUT_MINUTES')
+    },
+    security: {
+      csrfEnabled: parseBoolean(env.CSRF_ENABLED, true),
+      databaseTlsRequired: parseBoolean(env.DATABASE_TLS_REQUIRED, true)
+    },
+    credentials: {
+      currentVersion: env.CREDENTIAL_ENCRYPTION_CURRENT_VERSION || 'v1',
+      keyRing: env.CREDENTIAL_ENCRYPTION_KEYS || DEVELOPMENT_CREDENTIAL_KEY,
+      usesDevelopmentKey: !env.CREDENTIAL_ENCRYPTION_KEYS
+    },
     email: {
       deliveryMode: env.EMAIL_DELIVERY_MODE || (nodeEnv === 'production' ? 'smtp' : 'log'),
       verificationTtlMinutes: parsePositiveInteger(
@@ -66,6 +86,18 @@ function validateConfig(config) {
 
   if (config.isProduction && config.sessionSecret.length < 32) {
     errors.push('SESSION_SECRET must contain at least 32 characters in production.');
+  }
+
+  if (config.isProduction && config.credentials.usesDevelopmentKey) {
+    errors.push('CREDENTIAL_ENCRYPTION_KEYS must be explicitly configured in production.');
+  }
+
+  if (config.isProduction && !config.security.csrfEnabled) {
+    errors.push('CSRF_ENABLED must be true in production.');
+  }
+
+  if (config.isProduction && !config.security.databaseTlsRequired) {
+    errors.push('DATABASE_TLS_REQUIRED must be true in production.');
   }
 
   if (!['smtp', 'log'].includes(config.email.deliveryMode)) {

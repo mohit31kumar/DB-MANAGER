@@ -32,6 +32,13 @@ function createConnectionsRouter({ store, db, assertPublicDatabaseTarget = defau
         welcome: false
       });
     }
+    if (ssl !== 'on') {
+      return res.status(400).render('add-connection', {
+        user: req.session.user,
+        error: 'TLS is required for every public database connection.',
+        welcome: false
+      });
+    }
     try {
       const target = await assertPublicDatabaseTarget({
         host,
@@ -73,6 +80,14 @@ function createConnectionsRouter({ store, db, assertPublicDatabaseTarget = defau
     const userId = req.session.user.id;
     const existing = await store.getConnectionById(userId, connId);
     if (!existing) return res.redirect('/connections');
+    if (ssl !== 'on') {
+      return res.status(400).render('edit-connection', {
+        connId,
+        conn: { ...existing, name, host, port, username: dbUser, database_name: database, db_type },
+        user: req.session.user,
+        error: 'TLS is required for every public database connection.'
+      });
+    }
     try {
       const target = await assertPublicDatabaseTarget({
         host,
@@ -113,7 +128,7 @@ function createConnectionsRouter({ store, db, assertPublicDatabaseTarget = defau
   router.post('/:id/delete', async (req, res) => {
     const connId = parseInt(req.params.id);
     const userId = req.session.user.id;
-    removePool(userId, connId);
+    await removePool(userId, connId);
     await store.deleteConnection(userId, connId);
     if (req.session.connId === connId) {
       const remaining = await store.getUserConnections(userId);

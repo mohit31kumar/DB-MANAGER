@@ -22,6 +22,17 @@ function sessionUser(user) {
   };
 }
 
+function regenerateSession(req) {
+  const csrfToken = req.session.csrfToken;
+  return new Promise((resolve, reject) => {
+    req.session.regenerate((err) => {
+      if (err) return reject(err);
+      if (csrfToken) req.session.csrfToken = csrfToken;
+      return resolve();
+    });
+  });
+}
+
 function createAuthRouter({ store, emailVerification, config }) {
   const router = express.Router();
   const registrationLimiter = rateLimit({
@@ -61,15 +72,37 @@ function createAuthRouter({ store, emailVerification, config }) {
       });
     }
 
-    const user = await store.getUser(username);
-    if (!user || !store.verifyPassword(password, user.password_hash)) {
-      return res.status(401).render('login', {
-        error: 'Invalid username or password.',
+    const ip = req.ip;
+    const lockout = await store.getLoginLockout(username, ip);
+    if (lockout.locked) {
+      res.set('Retry-After', String(lockout.retryAfter));
+      return res.status(429).render('login', {
+        error: `Too many failed attempts. Try again in ${Math.ceil(lockout.retryAfter / 60)} minute(s).`,
         success: null,
         username
       });
     }
 
+    const user = await store.getUser(username);
+    if (!user || !store.verifyPassword(password, user.password_hash)) {
+      const result = await store.recordLoginFailure(
+        username,
+        ip,
+        config.auth.maxFailedAttempts,
+        config.auth.lockoutMinutes
+      );
+      if (result.locked) res.set('Retry-After', String(result.retryAfter));
+      return res.status(result.locked ? 429 : 401).render('login', {
+        error: result.locked
+          ? `Too many failed attempts. Try again in ${Math.ceil(result.retryAfter / 60)} minute(s).`
+          : 'Invalid username or password.',
+        success: null,
+        username
+      });
+    }
+
+    await store.clearLoginFailures(username, ip);
+    await regenerateSession(req);
     req.session.user = sessionUser(user);
     if (!user.email) return res.redirect('/verify-email/setup');
     if (!user.email_verified_at) return res.redirect('/verify-email/pending');
@@ -141,6 +174,7 @@ function createAuthRouter({ store, emailVerification, config }) {
     try {
       const userId = await store.createUser(username, email, password);
       const user = await store.getUserById(userId);
+      await regenerateSession(req);
       req.session.user = sessionUser(user);
       try {
         await emailVerification.send(user);
@@ -312,8 +346,14 @@ function createAuthRouter({ store, emailVerification, config }) {
     }
   });
 
-  router.get('/logout', (req, res) => {
+  router.post('/logout', (req, res) => {
     req.session.destroy(() => {
+      res.clearCookie('dbm.sid', {
+        httpOnly: true,
+        secure: config.isProduction,
+        sameSite: 'lax',
+        path: '/'
+      });
       res.redirect('/login');
     });
   });

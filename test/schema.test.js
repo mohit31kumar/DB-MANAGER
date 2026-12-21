@@ -16,4 +16,8 @@ test('bootstrap schema creates users before dependent tables', () => {
   assert.ok(tokensPosition > usersPosition);
   assert.match(schema, /`email` varchar\(320\)/);
   assert.match(schema, /`db_type` varchar\(20\)/);
+  assert.match(schema, /`password_format` varchar\(32\)/);
+  assert.match(schema, /CREATE TABLE IF NOT EXISTS `app_sessions`/);
+  assert.match(schema, /COLLATE ascii_bin/);
+  assert.match(schema, /CREATE TABLE IF NOT EXISTS `auth_lockouts`/);
 });

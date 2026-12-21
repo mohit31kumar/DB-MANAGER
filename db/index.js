@@ -6,6 +6,21 @@ const MySqlAdapter = require('./mysql-adapter');
 const PostgresAdapter = require('./postgres-adapter');
 
 const adapters = {};
+let databaseTlsRequired = true;
+
+function configure(options = {}) {
+  databaseTlsRequired = options.databaseTlsRequired !== false;
+}
+
+function assertTlsEnabled(config) {
+  const enabled = config.ssl === true || config.ssl === 1 || config.ssl === 'true' || config.ssl === 'on';
+  if (databaseTlsRequired && !enabled) {
+    const error = new Error('A verified TLS connection is required for public database hosts.');
+    error.code = 'DATABASE_TLS_REQUIRED';
+    throw error;
+  }
+  return enabled;
+}
 
 function adapterFor(conn) {
   return conn && conn.db_type === 'postgres' ? PostgresAdapter : MySqlAdapter;
@@ -21,9 +36,10 @@ async function getAdapter(userId, connId) {
     delete adapters[key];
   }
 
-  const conn = await store.getConnectionById(userId, connId);
+  const conn = await store.getConnectionById(userId, connId, true);
   if (!conn) return null;
 
+  assertTlsEnabled(conn);
   const target = await assertPublicDatabaseTarget({ host: conn.host, port: conn.port });
 
   const Adapter = adapterFor(conn);
@@ -65,10 +81,10 @@ async function tryConnectPg(config, useSSL) {
     user: config.username || config.user,
     password: config.password,
     database: config.database_name || config.database || undefined,
-    connectTimeoutMillis: 10000
+    connectionTimeoutMillis: 10000
   };
   if (useSSL) {
-    connConfig.ssl = { rejectUnauthorized: false, servername: config.servername || config.host };
+    connConfig.ssl = { rejectUnauthorized: true, servername: config.servername || config.host };
   }
   const client = new Client(connConfig);
   await client.connect();
@@ -86,7 +102,7 @@ async function tryConnectMySql(config, useSSL) {
     connectTimeout: 10000
   };
   if (useSSL) {
-    connConfig.ssl = { rejectUnauthorized: false, servername: config.servername || config.host };
+    connConfig.ssl = { rejectUnauthorized: true, servername: config.servername || config.host };
   }
   const conn = await mysql.createConnection(connConfig);
   await conn.ping();
@@ -95,7 +111,7 @@ async function tryConnectMySql(config, useSSL) {
 
 async function testConnection(config) {
   const dbType = config.db_type || 'mysql';
-  const sslMode = config.ssl === true || config.ssl === 1 || config.ssl === 'true';
+  const sslMode = assertTlsEnabled(config);
   const defaultPort = dbType === 'postgres' ? 5432 : 3306;
   const target = await assertPublicDatabaseTarget({
     host: config.host,
@@ -109,59 +125,12 @@ async function testConnection(config) {
   };
 
   if (dbType === 'postgres') {
-    if (sslMode) {
-      try {
-        await tryConnectPg(safeConfig, true);
-        return { success: true, ssl: true };
-      } catch {
-        await tryConnectPg(safeConfig, false);
-        return {
-          success: true,
-          ssl: false,
-          note: 'Server does not support SSL. Connected without encryption.'
-        };
-      }
-    } else {
-      try {
-        await tryConnectPg(safeConfig, false);
-        return { success: true, ssl: false };
-      } catch (err) {
-        if (err.message && (err.message.includes('SSL') || err.message.includes('ssl'))) {
-          await tryConnectPg(safeConfig, true);
-          return { success: true, ssl: true, note: 'Server requires SSL. Connected with encryption.' };
-        }
-        throw err;
-      }
-    }
+    await tryConnectPg(safeConfig, sslMode);
   } else {
-    if (sslMode) {
-      try {
-        await tryConnectMySql(safeConfig, true);
-        return { success: true, ssl: true };
-      } catch (err) {
-        if (err.code === 'HANDSHAKE_NO_SSL_SUPPORT') {
-          await tryConnectMySql(safeConfig, false);
-          return {
-            success: true,
-            ssl: false,
-            note: 'Server does not support SSL. Connected without encryption.'
-          };
-        }
-        throw err;
-      }
-    } else {
-      try {
-        await tryConnectMySql(safeConfig, false);
-        return { success: true, ssl: false };
-      } catch (err) {
-        if (err.message && err.message.includes('insecure transport')) {
-          await tryConnectMySql(safeConfig, true);
-          return { success: true, ssl: true, note: 'Server requires SSL. Connected with encryption.' };
-        }
-        throw err;
-      }
-    }
+    await tryConnectMySql(safeConfig, sslMode);
   }
+
+  return { success: true, ssl: sslMode };
 }
 
-module.exports = { getAdapter, removePool, removeAllUserPools, testConnection };
+module.exports = { configure, getAdapter, removePool, removeAllUserPools, testConnection };

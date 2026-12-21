@@ -2,7 +2,9 @@
 
 const express = require('express');
 const session = require('express-session');
+const helmet = require('helmet');
 const path = require('node:path');
+const { createCsrfProtection } = require('./security/csrf');
 
 const { createAuthRouter } = require('./routes/auth');
 const { createConnectionsRouter } = require('./routes/connections');
@@ -12,27 +14,59 @@ const tableRoutes = require('./routes/table');
 const queryRoutes = require('./routes/query');
 const importRoutes = require('./routes/import');
 
-function createApp({ config, store, db, emailVerification }) {
+function createApp({ config, store, db, emailVerification, sessionStore }) {
   const app = express();
+  const sessionTtlHours = config.session?.ttlHours || 24;
+  const requestBodyLimit = config.requestBodyLimit || '100kb';
+  const csrfEnabled = config.security?.csrfEnabled !== false;
+  if (config.isProduction && !sessionStore) {
+    throw new Error('A persistent session store is required in production.');
+  }
 
   app.set('view engine', 'ejs');
   app.set('views', path.join(__dirname, 'views'));
   if (config.isProduction) app.set('trust proxy', 1);
 
+  app.disable('x-powered-by');
+  app.use(
+    helmet({
+      crossOriginEmbedderPolicy: false,
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: [
+            "'self'",
+            "'unsafe-inline'",
+            'https://cdn.jsdelivr.net',
+            'https://cdnjs.cloudflare.com'
+          ],
+          styleSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net', 'https://cdnjs.cloudflare.com'],
+          fontSrc: ["'self'", 'https://cdn.jsdelivr.net', 'data:'],
+          imgSrc: ["'self'", 'data:'],
+          connectSrc: ["'self'"],
+          upgradeInsecureRequests: config.isProduction ? [] : null
+        }
+      },
+      strictTransportSecurity: config.isProduction ? { maxAge: 31536000, includeSubDomains: true } : false
+    })
+  );
   app.use(express.static(path.join(__dirname, 'public')));
-  app.use(express.urlencoded({ extended: true }));
-  app.use(express.json());
+  app.use(express.urlencoded({ extended: true, limit: requestBodyLimit }));
+  app.use(express.json({ limit: requestBodyLimit }));
 
   app.use(
     session({
       secret: config.sessionSecret || 'development-only-secret-change-me',
+      ...(sessionStore ? { store: sessionStore } : {}),
+      name: 'dbm.sid',
       resave: false,
       saveUninitialized: false,
+      rolling: true,
       cookie: {
         httpOnly: true,
         secure: config.isProduction,
         sameSite: 'lax',
-        maxAge: 24 * 60 * 60 * 1000
+        maxAge: sessionTtlHours * 60 * 60 * 1000
       }
     })
   );
@@ -40,6 +74,8 @@ function createApp({ config, store, db, emailVerification }) {
   app.get('/health', (_req, res) => {
     res.status(200).json({ status: 'ok' });
   });
+
+  app.use(createCsrfProtection({ enabled: csrfEnabled }));
 
   app.use(async (req, res, next) => {
     const isPublicAuthPage =
@@ -89,7 +125,7 @@ function createApp({ config, store, db, emailVerification }) {
           try {
             req.adapter = activeConn ? await db.getAdapter(userId, req.session.connId) : null;
           } catch (err) {
-            if (err.code !== 'BLOCKED_DATABASE_HOST') throw err;
+            if (!['BLOCKED_DATABASE_HOST', 'DATABASE_TLS_REQUIRED'].includes(err.code)) throw err;
             req.adapter = null;
             res.locals.connectionError = err.message;
           }
@@ -126,6 +162,13 @@ function createApp({ config, store, db, emailVerification }) {
   app.use('/import', importRoutes);
 
   app.use((err, req, res, _next) => {
+    res.locals.csrfToken ||= '';
+    if (err.code === 'INVALID_CSRF_TOKEN') {
+      if (req.accepts('json') && !req.accepts('html')) {
+        return res.status(403).json({ success: false, message: err.message });
+      }
+      return res.status(403).send(err.message);
+    }
     console.error(err.stack || err);
     if (err.message && err.message.includes('file')) {
       return res.status(400).render('login', {

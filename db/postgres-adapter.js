@@ -20,11 +20,11 @@ function getPoolConfig(config) {
     user: config.username || config.user,
     password: config.password,
     database: config.database_name || config.database || undefined,
-    connectTimeoutMS: 10000
+    connectionTimeoutMillis: 10000
   };
 
   if (config.ssl === true || config.ssl === 1 || config.ssl === 'true') {
-    poolConfig.ssl = { rejectUnauthorized: false, servername: config.servername || config.host };
+    poolConfig.ssl = { rejectUnauthorized: true, servername: config.servername || config.host };
   }
 
   return poolConfig;
