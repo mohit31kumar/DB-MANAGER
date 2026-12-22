@@ -58,11 +58,11 @@
         </div>
         <div class="col-md-12">
           <div class="form-check form-switch">
-            <input type="hidden" name="ssl" value="on">
-            <input class="form-check-input" type="checkbox" id="connSsl" checked disabled>
+            <% if (!tlsOptional) { %><input type="hidden" name="ssl" value="on"><% } %>
+            <input class="form-check-input" type="checkbox" id="connSsl" name="ssl" value="on" <%= !tlsOptional || conn.ssl ? 'checked' : '' %> <%= tlsOptional ? '' : 'disabled' %>>
             <label class="form-check-label" for="connSsl">Use verified SSL/TLS connection</label>
           </div>
-          <small class="text-muted">Required. The server certificate must be trusted and valid for the database hostname.</small>
+          <small class="text-muted"><%= tlsOptional ? 'Optional for explicitly enabled local/private development databases only. Public databases still require verified TLS.' : 'Required. The server certificate must be trusted and valid for the database hostname.' %></small>
         </div>
       </div>
       <div class="mt-4 d-flex gap-2">
@@ -82,14 +82,14 @@ function parseConnectionString(str) {
   if (jdbcMatch) {
     const type = jdbcMatch[1].toLowerCase() === 'mysql' ? 'mysql' : 'postgres';
     const params = {};
-    if (jdbcMatch[5]) jdbcMatch[5].split('&').forEach(p => { const [k, v] = p.split('='); if (k && v) params[k] = decodeURIComponent(v); });
+    if (jdbcMatch[5]) jdbcMatch[5].split('&').forEach(p => { const [k, v] = p.split('='); if (k && v) params[k.toLowerCase()] = decodeURIComponent(v); });
     return { db_type: type, host: jdbcMatch[2], port: jdbcMatch[3] || (type === 'postgres' ? '5432' : '3306'), database: decodeURIComponent(jdbcMatch[4] || ''), user: params.user || '', password: params.password || '', ssl: !!(params.sslmode && params.sslmode !== 'disabled') };
   }
   const uriMatch = str.match(/^(postgresql|postgres|mysql):\/\/(?:([^:@]+)(?::([^@]*))?@)?([^:/]+):?(\d+)?\/([^?]*)(?:\?(.*))?$/i);
   if (uriMatch) {
     const type = uriMatch[1].toLowerCase() === 'mysql' ? 'mysql' : 'postgres';
     const params = {};
-    if (uriMatch[7]) uriMatch[7].split('&').forEach(p => { const [k, v] = p.split('='); if (k && v) params[k] = decodeURIComponent(v); });
+    if (uriMatch[7]) uriMatch[7].split('&').forEach(p => { const [k, v] = p.split('='); if (k && v) params[k.toLowerCase()] = decodeURIComponent(v); });
     return { db_type: type, user: decodeURIComponent(uriMatch[2] || ''), password: decodeURIComponent(uriMatch[3] || ''), host: uriMatch[4] || '', port: uriMatch[5] || (type === 'postgres' ? '5432' : '3306'), database: decodeURIComponent(uriMatch[6] || ''), ssl: !!(params.sslmode && params.sslmode !== 'disabled') };
   }
   const simpleMatch = str.match(/^([^:@]+):([^@]+)@([^:/]+):?(\d+)?\/(.+)$/);
@@ -106,7 +106,8 @@ document.getElementById('parseBtn').addEventListener('click', function() {
   document.getElementById('connUser').value = result.user || '';
   document.getElementById('connPass').value = result.password || '';
   document.getElementById('connDb').value = result.database || '';
-  document.getElementById('connSsl').checked = true;
+  const sslInput = document.getElementById('connSsl');
+  sslInput.checked = sslInput.disabled || result.ssl;
 });
 
 document.getElementById('testBtn').addEventListener('click', async function() {

@@ -5,6 +5,7 @@ const test = require('node:test');
 const request = require('supertest');
 
 const { createApp } = require('../app');
+const { createDatabaseConnectionPolicy } = require('../security/database-connection-policy');
 
 function createFakeStore(initialUsers = []) {
   const users = initialUsers.map((user) => ({ ...user }));
@@ -68,6 +69,17 @@ function createFakeStore(initialUsers = []) {
     async deleteConnection(userId, connectionId) {
       const index = connections.findIndex((conn) => conn.user_id === userId && conn.id === connectionId);
       if (index >= 0) connections.splice(index, 1);
+    },
+    async addConnection(userId, data) {
+      const id = connections.length + 1;
+      connections.push({ ...data, id, user_id: userId, username: data.user, database_name: data.database });
+      return id;
+    },
+    async updateConnection(userId, id, data) {
+      Object.assign(
+        connections.find((conn) => conn.user_id === userId && conn.id === id),
+        data
+      );
     }
   };
 }
@@ -82,7 +94,10 @@ function createTestApp(store, sentUsers = [], options = {}) {
     security: { csrfEnabled: options.csrfEnabled === true },
     email: { resendCooldownSeconds: 60 }
   };
+  const policy = createDatabaseConnectionPolicy(options.databasePolicy);
   const db = {
+    validateConnectionTarget: policy.validateConnectionTarget,
+    isTlsOptional: () => policy.tlsOptional,
     async getAdapter() {
       return null;
     },
@@ -122,6 +137,71 @@ test('registers a new user and requires email verification', async () => {
   const protectedPage = await agent.get('/');
   assert.equal(protectedPage.status, 302);
   assert.equal(protectedPage.headers.location, '/verify-email/pending');
+});
+
+test('development permits saving and editing a local non-TLS database, production policy rejects it', async () => {
+  const store = createFakeStore([
+    {
+      id: 1,
+      username: 'owner',
+      email: 'owner@example.com',
+      password_hash: 'password123',
+      email_verified_at: '2026-12-20'
+    }
+  ]);
+  const agent = request.agent(
+    createTestApp(store, [], {
+      databasePolicy: { nodeEnv: 'development', allowPrivateDbHosts: true, databaseTlsRequired: false }
+    })
+  );
+  await agent.post('/login').type('form').send({ username: 'owner', password: 'password123' });
+  const form = {
+    name: 'local',
+    host: '127.0.0.1',
+    port: '3306',
+    user: 'root',
+    password: 'secret',
+    db_type: 'mysql'
+  };
+  const page = await agent.get('/connections/add');
+  assert.match(page.text, /Optional for explicitly enabled local\/private development/);
+  assert.equal((await agent.post('/connections/add').type('form').send(form)).status, 302);
+  assert.equal(store.connections[0].ssl, false);
+  assert.equal(
+    (
+      await agent
+        .post('/connections/1/edit')
+        .type('form')
+        .send({ ...form, host: '192.168.1.20' })
+    ).status,
+    302
+  );
+  assert.equal(store.connections[0].host, '192.168.1.20');
+  assert.equal(
+    (
+      await agent
+        .post('/connections/1/edit')
+        .type('form')
+        .send({ ...form, host: '169.254.169.254' })
+    ).status,
+    400
+  );
+  const production = request.agent(
+    createTestApp(store, [], {
+      databasePolicy: { nodeEnv: 'production', allowPrivateDbHosts: true, databaseTlsRequired: false }
+    })
+  );
+  await production.post('/login').type('form').send({ username: 'owner', password: 'password123' });
+  assert.equal(
+    (
+      await production
+        .post('/connections/add')
+        .type('form')
+        .send({ ...form, ssl: 'on' })
+    ).status,
+    400
+  );
+  assert.equal((await production.post('/connections/1/edit').type('form').send(form)).status, 400);
 });
 
 test('legacy users are directed to add and verify an email', async () => {

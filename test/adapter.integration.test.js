@@ -8,9 +8,52 @@ const test = require('node:test');
 
 const MySqlAdapter = require('../db/mysql-adapter');
 const PostgresAdapter = require('../db/postgres-adapter');
+const db = require('../db');
+const store = require('../store');
 const { runCsvImport, runSqlImport } = require('../services/import-runner');
 
 const enabled = process.env.DB_ADAPTER_INTEGRATION === '1';
+
+test(
+  'development policy tests and reopens real local MySQL and PostgreSQL connections',
+  { skip: !enabled },
+  async (t) => {
+    db.configure({ nodeEnv: 'development', allowPrivateDbHosts: true, databaseTlsRequired: false });
+    const connections = [
+      {
+        host: '127.0.0.1',
+        port: 3306,
+        username: 'root',
+        password: 'root',
+        database_name: 'db_manager_contract',
+        db_type: 'mysql',
+        ssl: 0
+      },
+      {
+        host: '127.0.0.1',
+        port: 5432,
+        username: 'postgres',
+        password: 'postgres',
+        database_name: 'db_manager_contract',
+        db_type: 'postgres',
+        ssl: 0
+      }
+    ];
+    t.mock.method(store, 'getConnectionById', async (_userId, id) => connections[id - 1]);
+    try {
+      for (const [index, config] of connections.entries()) {
+        assert.deepEqual(await db.testConnection(config), { success: true, ssl: false });
+        const adapter = await db.getAdapter(1, index + 1);
+        const result = await adapter.runQuery(config.database_name, 'SELECT 1 AS value');
+        assert.equal(result.rows[0].value, 1);
+      }
+    } finally {
+      await db.removePool(1, 1);
+      await db.removePool(1, 2);
+      db.configure();
+    }
+  }
+);
 
 async function temporaryFile(t, extension, content) {
   const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'dbm-integration-'));

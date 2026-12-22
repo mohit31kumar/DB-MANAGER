@@ -1,7 +1,5 @@
 const express = require('express');
-const { assertPublicDatabaseTarget: defaultNetworkPolicy } = require('../security/network-policy');
-
-function createConnectionsRouter({ store, db, assertPublicDatabaseTarget = defaultNetworkPolicy }) {
+function createConnectionsRouter({ store, db }) {
   const router = express.Router();
   const { removePool, testConnection } = db;
 
@@ -11,6 +9,10 @@ function createConnectionsRouter({ store, db, assertPublicDatabaseTarget = defau
   }
 
   router.use(requireAuth);
+  router.use((_req, res, next) => {
+    res.locals.tlsOptional = db.isTlsOptional();
+    next();
+  });
 
   router.get('/', async (req, res) => {
     const conns = await store.getUserConnections(req.session.user.id);
@@ -32,17 +34,12 @@ function createConnectionsRouter({ store, db, assertPublicDatabaseTarget = defau
         welcome: false
       });
     }
-    if (ssl !== 'on') {
-      return res.status(400).render('add-connection', {
-        user: req.session.user,
-        error: 'TLS is required for every public database connection.',
-        welcome: false
-      });
-    }
     try {
-      const target = await assertPublicDatabaseTarget({
+      const target = await db.validateConnectionTarget({
         host,
-        port: parseInt(port) || (db_type === 'postgres' ? 5432 : 3306)
+        port,
+        ssl,
+        db_type
       });
       const userId = req.session.user.id;
       const connId = await store.addConnection(userId, {
@@ -52,7 +49,7 @@ function createConnectionsRouter({ store, db, assertPublicDatabaseTarget = defau
         user: dbUser,
         password,
         database: database || '',
-        ssl: ssl === 'on',
+        ssl: target.ssl,
         db_type: db_type || 'mysql'
       });
       if (!req.session.connId) {
@@ -80,18 +77,12 @@ function createConnectionsRouter({ store, db, assertPublicDatabaseTarget = defau
     const userId = req.session.user.id;
     const existing = await store.getConnectionById(userId, connId);
     if (!existing) return res.redirect('/connections');
-    if (ssl !== 'on') {
-      return res.status(400).render('edit-connection', {
-        connId,
-        conn: { ...existing, name, host, port, username: dbUser, database_name: database, db_type },
-        user: req.session.user,
-        error: 'TLS is required for every public database connection.'
-      });
-    }
     try {
-      const target = await assertPublicDatabaseTarget({
+      const target = await db.validateConnectionTarget({
         host,
-        port: parseInt(port) || (db_type === 'postgres' ? 5432 : 3306)
+        port,
+        ssl,
+        db_type
       });
       await store.updateConnection(userId, connId, {
         name,
@@ -100,7 +91,7 @@ function createConnectionsRouter({ store, db, assertPublicDatabaseTarget = defau
         user: dbUser,
         password,
         database: database || '',
-        ssl: ssl === 'on',
+        ssl: target.ssl,
         db_type: db_type || 'mysql'
       });
       await removePool(userId, connId);
@@ -114,7 +105,6 @@ function createConnectionsRouter({ store, db, assertPublicDatabaseTarget = defau
           host,
           port,
           username: dbUser,
-          password,
           database_name: database,
           ssl: ssl === 'on',
           db_type

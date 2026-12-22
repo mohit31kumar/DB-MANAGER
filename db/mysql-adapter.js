@@ -2,6 +2,7 @@
 
 const mysql = require('mysql2/promise');
 const DbAdapter = require('./adapter');
+const { mysqlTransport } = require('../security/mysql-transport');
 const {
   mysqlColumnType,
   normalizePagination,
@@ -32,8 +33,7 @@ function mysqlDefaultClause(spec) {
 
 function getPoolConfig(config) {
   const poolConfig = {
-    host: config.host,
-    port: config.port || 3306,
+    ...mysqlTransport({ ...config, ssl: [true, 1, 'true', 'on', '1'].includes(config.ssl) }),
     user: config.username || config.user,
     password: config.password,
     database: config.database_name || config.database || undefined,
@@ -44,10 +44,6 @@ function getPoolConfig(config) {
     dateStrings: true,
     connectTimeout: 10000
   };
-
-  if (config.ssl === true || config.ssl === 1 || config.ssl === 'true') {
-    poolConfig.ssl = { rejectUnauthorized: true, servername: config.servername || config.host };
-  }
 
   return poolConfig;
 }

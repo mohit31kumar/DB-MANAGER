@@ -19,7 +19,7 @@ async function start() {
     currentVersion: config.credentials.currentVersion
   });
   await store.initialize({ credentialCrypto });
-  db.configure({ databaseTlsRequired: config.security.databaseTlsRequired });
+  db.configure({ nodeEnv: config.nodeEnv, ...config.security });
 
   const sessionStore = new MySqlSessionStore({
     pool: store.getPool(),

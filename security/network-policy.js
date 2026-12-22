@@ -5,11 +5,13 @@ const net = require('node:net');
 const ipaddr = require('ipaddr.js');
 
 const BLOCKED_HOSTNAMES = new Set([
-  'localhost',
   'metadata',
+  'metadata.google',
   'metadata.google.internal',
+  'instance-data',
   'instance-data.ec2.internal'
 ]);
+const BLOCKED_ADDRESSES = new Set(['168.63.129.16', 'fd00:ec2::254', 'fd20:ce::254']);
 
 class DatabaseTargetBlockedError extends Error {
   constructor(message = 'This database host is not allowed.') {
@@ -43,23 +45,34 @@ function validatePort(port) {
   return parsed;
 }
 
-function isPublicAddress(address) {
-  if (!ipaddr.isValid(address)) return false;
+function addressRange(address) {
+  if (!net.isIP(address) || !ipaddr.isValid(address)) return 'invalid';
 
   let parsed = ipaddr.parse(address);
   if (parsed.kind() === 'ipv6' && parsed.isIPv4MappedAddress()) {
     parsed = parsed.toIPv4Address();
   }
 
-  return parsed.range() === 'unicast';
+  if (BLOCKED_ADDRESSES.has(parsed.toString())) return 'blocked';
+  return parsed.range();
 }
 
-function assertAllowedHostname(host) {
+function isPublicAddress(address) {
+  return addressRange(address) === 'unicast';
+}
+
+function isPrivateDatabaseAddress(address) {
+  return ['loopback', 'private', 'uniqueLocal'].includes(addressRange(address));
+}
+
+function assertAllowedHostname(host, allowPrivate) {
   if (
     BLOCKED_HOSTNAMES.has(host) ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal')
+    (!allowPrivate &&
+      (host === 'localhost' ||
+        host.endsWith('.localhost') ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal')))
   ) {
     throw new DatabaseTargetBlockedError();
   }
@@ -75,17 +88,21 @@ async function resolveAddresses(host, lookup = dns.lookup) {
   }
 }
 
-async function assertPublicDatabaseTarget({ host, port, lookup = dns.lookup }) {
+async function assertDatabaseTarget({ host, port, lookup = dns.lookup, allowPrivate = false }) {
   const normalizedHost = normalizeHost(host);
   const normalizedPort = validatePort(port);
-  assertAllowedHostname(normalizedHost);
+  assertAllowedHostname(normalizedHost, allowPrivate);
 
   const addresses = await resolveAddresses(normalizedHost, lookup);
   if (!Array.isArray(addresses) || addresses.length === 0) {
     throw new DatabaseTargetBlockedError('The database hostname did not resolve to an address.');
   }
 
-  if (addresses.some(({ address }) => !isPublicAddress(address))) {
+  if (
+    addresses.some(
+      ({ address }) => !isPublicAddress(address) && !(allowPrivate && isPrivateDatabaseAddress(address))
+    )
+  ) {
     throw new DatabaseTargetBlockedError();
   }
 
@@ -99,9 +116,15 @@ async function assertPublicDatabaseTarget({ host, port, lookup = dns.lookup }) {
   };
 }
 
+async function assertPublicDatabaseTarget(options) {
+  return assertDatabaseTarget({ ...options, allowPrivate: false });
+}
+
 module.exports = {
   DatabaseTargetBlockedError,
+  assertDatabaseTarget,
   assertPublicDatabaseTarget,
+  isPrivateDatabaseAddress,
   isPublicAddress,
   normalizeHost,
   validatePort

@@ -231,6 +231,7 @@ AUTH_LOCKOUT_MINUTES=15
 # Generate with: openssl rand -base64 32
 CREDENTIAL_ENCRYPTION_CURRENT_VERSION=v1
 CREDENTIAL_ENCRYPTION_KEYS=v1:BASE64_32_BYTE_KEY
+ALLOW_PRIVATE_DB_HOSTS=false
 DATABASE_TLS_REQUIRED=true
 
 # Internal MySQL database for app data
@@ -255,13 +256,15 @@ INTERNAL_DB_SSL=false`}
         <ul>
           <li><code>SESSION_SECRET</code> — secret used to sign persistent session cookies.</li>
           <li><code>CREDENTIAL_ENCRYPTION_KEYS</code> — versioned AES-256-GCM key ring for saved database credentials.</li>
-          <li><code>DATABASE_TLS_REQUIRED</code> — keeps certificate-verified database TLS mandatory.</li>
+          <li><code>ALLOW_PRIVATE_DB_HOSTS</code> — explicitly allows private and loopback hosts in development only.</li>
+          <li><code>DATABASE_TLS_REQUIRED</code> — set false only in trusted development to permit non-TLS private connections. Public hosts always require verified TLS.</li>
           <li><code>APP_PORT</code> — port the web server listens on (default <code>3000</code>).</li>
           <li><code>INTERNAL_DB_HOST</code> / <code>INTERNAL_DB_PORT</code> — host and port of the MySQL server that stores app data.</li>
           <li><code>INTERNAL_DB_USER</code> / <code>INTERNAL_DB_PASSWORD</code> — credentials for the internal MySQL user.</li>
           <li><code>INTERNAL_DB_NAME</code> — database name for app data (default <code>db_manager</code>).</li>
           <li><code>INTERNAL_DB_SSL</code> — set <code>true</code> when the internal MySQL server requires SSL.</li>
         </ul>
+        <p>For a local database without TLS, set <code>NODE_ENV=development</code>, <code>ALLOW_PRIVATE_DB_HOSTS=true</code> and <code>DATABASE_TLS_REQUIRED=false</code>. Restart the application and uncheck TLS in the connection form.</p>
       </section>
 
       <section class="doc-section" id="security" data-reveal>
@@ -273,8 +276,8 @@ INTERNAL_DB_SSL=false`}
           <li>Sessions persist in MySQL and unsafe requests require a CSRF token.</li>
           <li>Repeated login failures lock both the username and source IP temporarily.</li>
           <li>Connections are isolated per user; each account only sees the databases it added.</li>
-          <li>Database connections require certificate-verified <strong>TLS</strong>.</li>
-          <li>Private, loopback, link-local, and metadata network targets are blocked.</li>
+          <li>Database connections require certificate-verified <strong>TLS</strong>, except explicitly enabled private development connections.</li>
+          <li>Private and loopback targets are blocked by default. Link-local, reserved, and known metadata targets remain blocked.</li>
         </ul>
 
         <div class="callout">

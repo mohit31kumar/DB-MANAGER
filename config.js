@@ -59,6 +59,7 @@ function loadConfig(env = process.env) {
     },
     security: {
       csrfEnabled: parseBoolean(env.CSRF_ENABLED, true),
+      allowPrivateDbHosts: parseBoolean(env.ALLOW_PRIVATE_DB_HOSTS, false),
       databaseTlsRequired: parseBoolean(env.DATABASE_TLS_REQUIRED, true)
     },
     credentials: {
@@ -117,8 +118,12 @@ function validateConfig(config) {
     errors.push('CSRF_ENABLED must be true in production.');
   }
 
-  if (config.isProduction && !config.security.databaseTlsRequired) {
-    errors.push('DATABASE_TLS_REQUIRED must be true in production.');
+  if (config.nodeEnv !== 'development' && config.security.allowPrivateDbHosts) {
+    errors.push('ALLOW_PRIVATE_DB_HOSTS may only be enabled in development.');
+  }
+
+  if (config.nodeEnv !== 'development' && !config.security.databaseTlsRequired) {
+    errors.push('DATABASE_TLS_REQUIRED must be true outside development.');
   }
 
   if (!['smtp', 'log'].includes(config.email.deliveryMode)) {

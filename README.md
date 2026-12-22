@@ -64,8 +64,9 @@ _Import SQL dumps and CSV files, export results in multiple formats._
 ### Hosted-Service Network Safety
 
 - Public database hosts are supported
-- Loopback, private, link-local, reserved, and cloud-metadata addresses are blocked
-- DNS results are revalidated and the connection is pinned to a validated public IP before a
+- Loopback and private addresses are blocked by default; a development-only opt-in enables them
+- Link-local, reserved, and known cloud-metadata addresses are always blocked
+- DNS results are revalidated and the connection is pinned to a validated IP before a
   database pool is opened
 
 ### Database Operations
@@ -237,6 +238,7 @@ CSV_FIELD_MAX_BYTES=1048576
 # Encrypt saved database credentials (generate with: openssl rand -base64 32)
 CREDENTIAL_ENCRYPTION_CURRENT_VERSION=v1
 CREDENTIAL_ENCRYPTION_KEYS=v1:replace-with-a-base64-encoded-32-byte-key
+ALLOW_PRIVATE_DB_HOSTS=false
 DATABASE_TLS_REQUIRED=true
 
 # Internal MySQL database for app data
@@ -264,6 +266,23 @@ SMTP_FROM="DB Manager <no-reply@example.com>"
 Production requires `APP_BASE_URL` to use HTTPS, a session secret of at least 32 characters, an
 explicit credential-encryption key ring, CSRF and database TLS enforcement, SMTP delivery, and
 valid SMTP host/from settings.
+
+### Local database development
+
+To connect to a trusted local or LAN database without TLS, modify your local `.env`:
+
+```env
+NODE_ENV=development
+ALLOW_PRIVATE_DB_HOSTS=true
+DATABASE_TLS_REQUIRED=false
+```
+
+Restart DB Manager, enter the database host (for example `127.0.0.1`), and uncheck the
+SSL/TLS switch on the connection form. If your local database supports TLS, leave
+`DATABASE_TLS_REQUIRED=true` instead. Public database hosts always require verified TLS;
+link-local, reserved, and known metadata targets remain blocked. The app refuses to start
+with either insecure setting outside development. Only enable private hosts on a trusted
+development instance, never one exposed to untrusted users.
 
 When rotating credential keys, add the new version first and retain older keys until startup has
 reencrypted every stored credential. For example:
@@ -338,13 +357,14 @@ db-manager/
 - Synchronizer-token CSRF protection on state-changing requests
 - Username and IP login lockouts after repeated failures
 - **Per-user isolated connections** — users only see their own databases
-- Mandatory certificate-verified **TLS** for user-managed database connections
-- Private, local, link-local, reserved, and metadata database targets are blocked
+- Mandatory certificate-verified **TLS**, except for explicitly enabled private development connections
+- Private and local database targets are blocked by default; link-local, reserved, and known metadata targets are always blocked
 - Helmet security headers and bounded JSON, form, and upload request sizes
 - Bounded query execution plus row-, statement-, field-, and byte-limited imports and exports
 
 Existing plaintext credentials are encrypted automatically during the Phase 1 startup migration.
-Existing saved connections without TLS remain blocked until they are edited and saved with TLS.
+Existing saved connections without TLS remain blocked unless they meet the local development policy
+or are edited and saved with TLS.
 Internal application-schema upgrades are recorded in `internal_schema_migrations` and run once in
 version order rather than repeating alteration attempts on every startup.
 

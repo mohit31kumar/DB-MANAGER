@@ -1,25 +1,20 @@
 'use strict';
 
 const store = require('../store');
-const { assertPublicDatabaseTarget } = require('../security/network-policy');
+const { createDatabaseConnectionPolicy } = require('../security/database-connection-policy');
+const { mysqlTransport } = require('../security/mysql-transport');
 const MySqlAdapter = require('./mysql-adapter');
 const PostgresAdapter = require('./postgres-adapter');
 
 const adapters = {};
-let databaseTlsRequired = true;
+let policy = createDatabaseConnectionPolicy();
 
 function configure(options = {}) {
-  databaseTlsRequired = options.databaseTlsRequired !== false;
+  policy = createDatabaseConnectionPolicy(options);
 }
 
-function assertTlsEnabled(config) {
-  const enabled = config.ssl === true || config.ssl === 1 || config.ssl === 'true' || config.ssl === 'on';
-  if (databaseTlsRequired && !enabled) {
-    const error = new Error('A verified TLS connection is required for public database hosts.');
-    error.code = 'DATABASE_TLS_REQUIRED';
-    throw error;
-  }
-  return enabled;
+function validateConnectionTarget(config) {
+  return policy.validateConnectionTarget(config);
 }
 
 function adapterFor(conn) {
@@ -39,12 +34,12 @@ async function getAdapter(userId, connId) {
   const conn = await store.getConnectionById(userId, connId, true);
   if (!conn) return null;
 
-  assertTlsEnabled(conn);
-  const target = await assertPublicDatabaseTarget({ host: conn.host, port: conn.port });
+  const target = await validateConnectionTarget(conn);
 
   const Adapter = adapterFor(conn);
   const adapter = new Adapter({
     ...conn,
+    ssl: target.ssl,
     host: target.connectHost,
     servername: target.host,
     port: target.port
@@ -81,7 +76,8 @@ async function tryConnectPg(config, useSSL) {
     user: config.username || config.user,
     password: config.password,
     database: config.database_name || config.database || undefined,
-    connectionTimeoutMillis: 10000
+    connectionTimeoutMillis: 10000,
+    ssl: false
   };
   if (useSSL) {
     connConfig.ssl = { rejectUnauthorized: true, servername: config.servername || config.host };
@@ -94,16 +90,12 @@ async function tryConnectPg(config, useSSL) {
 async function tryConnectMySql(config, useSSL) {
   const mysql = require('mysql2/promise');
   const connConfig = {
-    host: config.host,
-    port: config.port || 3306,
+    ...mysqlTransport({ ...config, ssl: useSSL }),
     user: config.username || config.user,
     password: config.password,
     database: config.database_name || config.database || undefined,
     connectTimeout: 10000
   };
-  if (useSSL) {
-    connConfig.ssl = { rejectUnauthorized: true, servername: config.servername || config.host };
-  }
   const conn = await mysql.createConnection(connConfig);
   await conn.ping();
   await conn.end();
@@ -111,12 +103,8 @@ async function tryConnectMySql(config, useSSL) {
 
 async function testConnection(config) {
   const dbType = config.db_type || 'mysql';
-  const sslMode = assertTlsEnabled(config);
-  const defaultPort = dbType === 'postgres' ? 5432 : 3306;
-  const target = await assertPublicDatabaseTarget({
-    host: config.host,
-    port: config.port || defaultPort
-  });
+  const target = await validateConnectionTarget(config);
+  const sslMode = target.ssl;
   const safeConfig = {
     ...config,
     host: target.connectHost,
@@ -133,4 +121,12 @@ async function testConnection(config) {
   return { success: true, ssl: sslMode };
 }
 
-module.exports = { configure, getAdapter, removePool, removeAllUserPools, testConnection };
+module.exports = {
+  configure,
+  getAdapter,
+  removePool,
+  removeAllUserPools,
+  testConnection,
+  validateConnectionTarget,
+  isTlsOptional: () => policy.tlsOptional
+};

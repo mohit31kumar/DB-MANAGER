@@ -42,7 +42,8 @@ function getPoolConfig(config) {
     user: config.username || config.user,
     password: config.password,
     database: config.database_name || config.database || undefined,
-    connectionTimeoutMillis: 10000
+    connectionTimeoutMillis: 10000,
+    ssl: false
   };
 
   if (config.ssl === true || config.ssl === 1 || config.ssl === 'true') {

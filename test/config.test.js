@@ -10,10 +10,26 @@ test('loads safe development defaults', () => {
   assert.equal(config.nodeEnv, 'development');
   assert.equal(config.port, 3000);
   assert.equal(config.registrationEnabled, true);
+  assert.equal(config.security.allowPrivateDbHosts, false);
+  assert.equal(config.security.databaseTlsRequired, true);
   assert.equal(config.email.deliveryMode, 'log');
   assert.equal(config.operations.queryMaxRows, 500);
   assert.equal(config.operations.exportMaxRows, 100_000);
   assert.doesNotThrow(() => validateConfig(config));
+});
+
+test('development connectivity flags are opt-in and rejected outside development', () => {
+  const flags = { ALLOW_PRIVATE_DB_HOSTS: 'true', DATABASE_TLS_REQUIRED: 'false' };
+  const config = loadConfig({ NODE_ENV: 'development', ...flags });
+  assert.equal(config.security.allowPrivateDbHosts, true);
+  assert.equal(config.security.databaseTlsRequired, false);
+  assert.doesNotThrow(() => validateConfig(config));
+  for (const NODE_ENV of ['production', 'staging', 'test']) {
+    assert.throws(
+      () => validateConfig(loadConfig({ NODE_ENV, ...flags })),
+      /ALLOW_PRIVATE_DB_HOSTS[\s\S]*DATABASE_TLS_REQUIRED/
+    );
+  }
 });
 
 test('requires production session and SMTP configuration', () => {
