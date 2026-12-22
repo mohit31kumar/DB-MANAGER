@@ -32,6 +32,11 @@ test('development connectivity flags are opt-in and rejected outside development
   }
 });
 
+test('requires internal database TLS outside development', () => {
+  const config = loadConfig({ NODE_ENV: 'production' });
+  assert.throws(() => validateConfig(config), /INTERNAL_DB_SSL must be true outside development/);
+});
+
 test('requires production session and SMTP configuration', () => {
   const config = loadConfig({
     NODE_ENV: 'production',
@@ -49,6 +54,7 @@ test('accepts a valid production configuration', () => {
     APP_BASE_URL: 'https://db.example.com',
     SESSION_SECRET: 'a'.repeat(48),
     CREDENTIAL_ENCRYPTION_KEYS: `v1:${Buffer.alloc(32, 1).toString('base64')}`,
+    INTERNAL_DB_SSL: 'true',
     EMAIL_DELIVERY_MODE: 'smtp',
     SMTP_HOST: 'smtp.example.com',
     SMTP_FROM: 'DB Manager <no-reply@example.com>'

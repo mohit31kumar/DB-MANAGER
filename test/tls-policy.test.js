@@ -6,6 +6,8 @@ const test = require('node:test');
 const db = require('../db');
 const { createDatabaseConnectionPolicy } = require('../security/database-connection-policy');
 const { mysqlTransport } = require('../security/mysql-transport');
+const { postgresTlsOptions } = require('../security/postgres-tls');
+const { actionableDatabaseTlsError } = require('../security/database-tls-errors');
 const net = require('node:net');
 
 test('rejects database connection tests that do not request TLS', async () => {
@@ -24,6 +26,32 @@ test('MySQL TLS uses the original hostname but connects to the validated address
   assert.deepEqual(transport.ssl, { rejectUnauthorized: true, verifyIdentity: true });
   assert.equal(transport.stream(), socket);
   assert.deepEqual(connect.mock.calls[0].arguments, [{ host: '8.8.8.8', port: 3306 }]);
+});
+
+test('PostgreSQL TLS options preserve hostname verification for tests and saved connections', () => {
+  assert.equal(postgresTlsOptions({ host: '127.0.0.1', ssl: false }), false);
+  assert.deepEqual(postgresTlsOptions({ host: '127.0.0.1', servername: 'db.example.com', ssl: true }), {
+    rejectUnauthorized: true,
+    servername: 'db.example.com'
+  });
+});
+
+test('database TLS errors explain missing TLS support without suggesting a downgrade', () => {
+  const error = actionableDatabaseTlsError(
+    Object.assign(new Error('Server does not support SSL'), { code: 'HANDSHAKE_NO_SSL_SUPPORT' })
+  );
+  assert.match(error.message, /server does not support TLS/i);
+  assert.match(error.message, /ALLOW_PRIVATE_DB_HOSTS=true/);
+});
+
+test('database TLS errors identify an unavailable issuing CA', () => {
+  const error = actionableDatabaseTlsError(
+    Object.assign(new Error('unable to get local issuer certificate'), {
+      code: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'
+    })
+  );
+  assert.match(error.message, /CA is missing from Node.js trust/i);
+  assert.match(error.message, /NODE_EXTRA_CA_CERTS/);
 });
 
 test('only explicitly enabled development private hosts may use plaintext', async () => {

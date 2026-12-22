@@ -10,6 +10,7 @@ const { createEmailService } = require('./services/email');
 const { createVerificationService } = require('./services/email-verification');
 const { MySqlSessionStore } = require('./services/mysql-session-store');
 const { createCredentialCrypto } = require('./security/credential-crypto');
+const { actionableDatabaseTlsError } = require('./security/database-tls-errors');
 
 async function start() {
   const config = loadConfig();
@@ -37,7 +38,8 @@ async function start() {
 
 if (require.main === module) {
   start().catch((err) => {
-    console.error('Failed to start DB Manager:', err.message);
+    const actionableError = actionableDatabaseTlsError(err);
+    console.error('Failed to start DB Manager:', actionableError.message);
     process.exit(1);
   });
 }

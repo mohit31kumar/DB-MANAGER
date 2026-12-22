@@ -165,6 +165,8 @@ test('development permits saving and editing a local non-TLS database, productio
   };
   const page = await agent.get('/connections/add');
   assert.match(page.text, /Optional for explicitly enabled local\/private development/);
+  const sslCheckbox = page.text.match(/<input class="form-check-input"[^>]*id="connSsl"[^>]*>/)[0];
+  assert.doesNotMatch(sslCheckbox, /\bchecked\b/);
   assert.equal((await agent.post('/connections/add').type('form').send(form)).status, 302);
   assert.equal(store.connections[0].ssl, false);
   assert.equal(

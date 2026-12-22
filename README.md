@@ -247,8 +247,9 @@ INTERNAL_DB_PORT=3306
 INTERNAL_DB_USER=root
 INTERNAL_DB_PASSWORD=
 INTERNAL_DB_NAME=db_manager
-# Set INTERNAL_DB_SSL=true if your MySQL server requires SSL (e.g., TiDB Cloud, AWS RDS)
+# Required outside development. Enable for TLS-capable remote servers too.
 INTERNAL_DB_SSL=false
+# Optional PEM CA for the internal MySQL server; literal \n is accepted.
 INTERNAL_DB_SSL_CA=
 
 # Email verification (use log only for local development)
@@ -265,7 +266,24 @@ SMTP_FROM="DB Manager <no-reply@example.com>"
 
 Production requires `APP_BASE_URL` to use HTTPS, a session secret of at least 32 characters, an
 explicit credential-encryption key ring, CSRF and database TLS enforcement, SMTP delivery, and
-valid SMTP host/from settings.
+valid SMTP host/from settings. Set `INTERNAL_DB_SSL=true` outside development so the internal
+MySQL connection also uses certificate-verified TLS.
+
+### Trusted private certificate authorities
+
+TLS remains certificate-verified for both MySQL and PostgreSQL. If an external database uses a
+certificate issued by a private or self-signed CA, provide its PEM CA bundle to Node.js before
+starting the app:
+
+```bash
+NODE_EXTRA_CA_CERTS=/absolute/path/to/database-ca.pem npm start
+```
+
+`NODE_EXTRA_CA_CERTS` is read when Node.js starts, so setting it only in the app's `.env` file does
+not update Node's trust store. On supported Node.js versions, you can instead include the operating
+system CA store with `NODE_OPTIONS=--use-system-ca npm start`. Both options preserve certificate-chain
+and hostname validation. For the internal MySQL server, either option works; alternatively, set
+`INTERNAL_DB_SSL_CA` to its PEM CA certificate.
 
 ### Local database development
 
@@ -277,11 +295,11 @@ ALLOW_PRIVATE_DB_HOSTS=true
 DATABASE_TLS_REQUIRED=false
 ```
 
-Restart DB Manager, enter the database host (for example `127.0.0.1`), and uncheck the
-SSL/TLS switch on the connection form. If your local database supports TLS, leave
+Restart DB Manager and enter the database host (for example `127.0.0.1`); the TLS switch defaults
+off in this explicitly enabled local-development mode. If your local database supports TLS, leave
 `DATABASE_TLS_REQUIRED=true` instead. Public database hosts always require verified TLS;
 link-local, reserved, and known metadata targets remain blocked. The app refuses to start
-with either insecure setting outside development. Only enable private hosts on a trusted
+with the private-host or optional-TLS settings outside development. Only enable private hosts on a trusted
 development instance, never one exposed to untrusted users.
 
 When rotating credential keys, add the new version first and retain older keys until startup has
@@ -372,7 +390,14 @@ version order rather than repeating alteration attempts on every startup.
 
 **My cloud database (TiDB Cloud / AWS RDS / Google Cloud SQL) won't connect.**
 Confirm that the server supports TLS and presents a certificate trusted by Node.js for the database
-hostname. DB Manager does not downgrade to plaintext or accept untrusted certificates.
+hostname. A self-signed/private CA can be trusted with `NODE_EXTRA_CA_CERTS` as described above.
+For hostname mismatch errors, use a database hostname covered by the certificate. DB Manager does
+not downgrade to plaintext or accept untrusted certificates.
+
+**The database server does not support TLS.**
+Enable TLS on the server. For a private local development database only, non-TLS access can be
+enabled with both `ALLOW_PRIVATE_DB_HOSTS=true` and `DATABASE_TLS_REQUIRED=false`; public and
+non-development connections cannot disable TLS.
 
 **I get an error after pasting my connection string.**
 Make sure the format is one of `mysql://user:pass@host:port/db`, `jdbc:mysql://...`, or `user:pass@host:port/db`, then click **Test Connection** before saving.

@@ -242,7 +242,13 @@ INTERNAL_DB_PASSWORD=
 INTERNAL_DB_NAME=db_manager
 # Set to true if your MySQL server requires SSL
 # (e.g. TiDB Cloud, AWS RDS)
-INTERNAL_DB_SSL=false`}
+INTERNAL_DB_SSL=false
+INTERNAL_DB_SSL_CA=
+
+# External DB private CA (set before starting Node.js, not in .env):
+# NODE_EXTRA_CA_CERTS=/absolute/path/to/database-ca.pem
+# Or include the system CA store:
+# NODE_OPTIONS=--use-system-ca`}
             lang={lang.env}
             theme="houston"
           />
@@ -262,9 +268,12 @@ INTERNAL_DB_SSL=false`}
           <li><code>INTERNAL_DB_HOST</code> / <code>INTERNAL_DB_PORT</code> — host and port of the MySQL server that stores app data.</li>
           <li><code>INTERNAL_DB_USER</code> / <code>INTERNAL_DB_PASSWORD</code> — credentials for the internal MySQL user.</li>
           <li><code>INTERNAL_DB_NAME</code> — database name for app data (default <code>db_manager</code>).</li>
-          <li><code>INTERNAL_DB_SSL</code> — set <code>true</code> when the internal MySQL server requires SSL.</li>
+          <li><code>INTERNAL_DB_SSL</code> — set <code>true</code> outside development; internal MySQL TLS certificates are verified.</li>
+          <li><code>INTERNAL_DB_SSL_CA</code> — optional PEM CA certificate for the internal MySQL server.</li>
+          <li><code>NODE_EXTRA_CA_CERTS</code> — additional trusted CA bundle for external MySQL/PostgreSQL; set it in the process environment before Node.js starts.</li>
         </ul>
-        <p>For a local database without TLS, set <code>NODE_ENV=development</code>, <code>ALLOW_PRIVATE_DB_HOSTS=true</code> and <code>DATABASE_TLS_REQUIRED=false</code>. Restart the application and uncheck TLS in the connection form.</p>
+        <p>For a local database without TLS, set <code>NODE_ENV=development</code>, <code>ALLOW_PRIVATE_DB_HOSTS=true</code> and <code>DATABASE_TLS_REQUIRED=false</code>. Restart the application; TLS defaults off in this mode. Public hosts and non-development environments still require certificate-verified TLS.</p>
+        <p>For a private CA on an external database, start the app with <code>NODE_EXTRA_CA_CERTS=/absolute/path/to/database-ca.pem npm start</code>. Node reads this setting at process startup; certificate-chain and hostname verification remain enabled. Alternatively, Node supports <code>NODE_OPTIONS=--use-system-ca</code>.</p>
       </section>
 
       <section class="doc-section" id="security" data-reveal>

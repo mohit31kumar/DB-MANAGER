@@ -2,6 +2,7 @@
 
 const { Pool } = require('pg');
 const DbAdapter = require('./adapter');
+const { postgresTlsOptions } = require('../security/postgres-tls');
 const { normalizePagination, postgresColumnType } = require('./validation');
 
 function quoteId(id) {
@@ -43,12 +44,8 @@ function getPoolConfig(config) {
     password: config.password,
     database: config.database_name || config.database || undefined,
     connectionTimeoutMillis: 10000,
-    ssl: false
+    ssl: postgresTlsOptions(config)
   };
-
-  if (config.ssl === true || config.ssl === 1 || config.ssl === 'true') {
-    poolConfig.ssl = { rejectUnauthorized: true, servername: config.servername || config.host };
-  }
 
   return poolConfig;
 }

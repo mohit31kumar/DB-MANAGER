@@ -62,7 +62,7 @@
             <input class="form-check-input" type="checkbox" id="connSsl" name="ssl" value="on" <%= !tlsOptional || conn.ssl ? 'checked' : '' %> <%= tlsOptional ? '' : 'disabled' %>>
             <label class="form-check-label" for="connSsl">Use verified SSL/TLS connection</label>
           </div>
-          <small class="text-muted"><%= tlsOptional ? 'Optional for explicitly enabled local/private development databases only. Public databases still require verified TLS.' : 'Required. The server certificate must be trusted and valid for the database hostname.' %></small>
+          <small class="text-muted"><%= tlsOptional ? 'Optional for explicitly enabled local/private development databases only. Public databases still require verified TLS.' : 'Required. The server certificate must be trusted and valid for the database hostname.' %> For a private CA, configure <code>NODE_EXTRA_CA_CERTS</code> before starting the app.</small>
         </div>
       </div>
       <div class="mt-4 d-flex gap-2">
@@ -76,6 +76,11 @@
 </div>
 
 <script>
+function usesTls(params) {
+  const mode = (params.sslmode || '').trim().toLowerCase();
+  return Boolean(mode && !['disable', 'disabled', 'false', '0'].includes(mode));
+}
+
 function parseConnectionString(str) {
   str = str.trim();
   const jdbcMatch = str.match(/^jdbc:(postgresql|postgres|mysql):\/\/([^:/]+):?(\d+)?\/([^?]*)(?:\?(.*))?$/i);
@@ -83,14 +88,14 @@ function parseConnectionString(str) {
     const type = jdbcMatch[1].toLowerCase() === 'mysql' ? 'mysql' : 'postgres';
     const params = {};
     if (jdbcMatch[5]) jdbcMatch[5].split('&').forEach(p => { const [k, v] = p.split('='); if (k && v) params[k.toLowerCase()] = decodeURIComponent(v); });
-    return { db_type: type, host: jdbcMatch[2], port: jdbcMatch[3] || (type === 'postgres' ? '5432' : '3306'), database: decodeURIComponent(jdbcMatch[4] || ''), user: params.user || '', password: params.password || '', ssl: !!(params.sslmode && params.sslmode !== 'disabled') };
+    return { db_type: type, host: jdbcMatch[2], port: jdbcMatch[3] || (type === 'postgres' ? '5432' : '3306'), database: decodeURIComponent(jdbcMatch[4] || ''), user: params.user || '', password: params.password || '', ssl: usesTls(params) };
   }
   const uriMatch = str.match(/^(postgresql|postgres|mysql):\/\/(?:([^:@]+)(?::([^@]*))?@)?([^:/]+):?(\d+)?\/([^?]*)(?:\?(.*))?$/i);
   if (uriMatch) {
     const type = uriMatch[1].toLowerCase() === 'mysql' ? 'mysql' : 'postgres';
     const params = {};
     if (uriMatch[7]) uriMatch[7].split('&').forEach(p => { const [k, v] = p.split('='); if (k && v) params[k.toLowerCase()] = decodeURIComponent(v); });
-    return { db_type: type, user: decodeURIComponent(uriMatch[2] || ''), password: decodeURIComponent(uriMatch[3] || ''), host: uriMatch[4] || '', port: uriMatch[5] || (type === 'postgres' ? '5432' : '3306'), database: decodeURIComponent(uriMatch[6] || ''), ssl: !!(params.sslmode && params.sslmode !== 'disabled') };
+    return { db_type: type, user: decodeURIComponent(uriMatch[2] || ''), password: decodeURIComponent(uriMatch[3] || ''), host: uriMatch[4] || '', port: uriMatch[5] || (type === 'postgres' ? '5432' : '3306'), database: decodeURIComponent(uriMatch[6] || ''), ssl: usesTls(params) };
   }
   const simpleMatch = str.match(/^([^:@]+):([^@]+)@([^:/]+):?(\d+)?\/(.+)$/);
   if (simpleMatch) return { db_type: 'mysql', user: decodeURIComponent(simpleMatch[1]), password: decodeURIComponent(simpleMatch[2]), host: simpleMatch[3], port: simpleMatch[4] || '3306', database: decodeURIComponent(simpleMatch[5]), ssl: false };

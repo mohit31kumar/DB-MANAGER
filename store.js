@@ -3,13 +3,14 @@ const bcrypt = require('bcrypt');
 const fs = require('fs');
 const path = require('path');
 const { runInternalMigrations } = require('./infrastructure/internal-migrations');
+const { parseBoolean } = require('./config');
 
 const INTERNAL_DB_HOST = process.env.INTERNAL_DB_HOST || 'localhost';
 const INTERNAL_DB_PORT = parseInt(process.env.INTERNAL_DB_PORT || '3306', 10);
 const INTERNAL_DB_USER = process.env.INTERNAL_DB_USER || 'root';
 const INTERNAL_DB_PASSWORD = process.env.INTERNAL_DB_PASSWORD || '';
 const INTERNAL_DB_NAME = process.env.INTERNAL_DB_NAME || 'db_manager';
-const INTERNAL_DB_SSL = process.env.INTERNAL_DB_SSL === 'true' || process.env.INTERNAL_DB_SSL === 1;
+const INTERNAL_DB_SSL = parseBoolean(process.env.INTERNAL_DB_SSL, false);
 const INTERNAL_DB_SSL_CA = (process.env.INTERNAL_DB_SSL_CA || '').replace(/\\n/g, '\n');
 
 let credentialCrypto = null;

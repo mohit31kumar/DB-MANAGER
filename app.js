@@ -5,6 +5,7 @@ const session = require('express-session');
 const helmet = require('helmet');
 const path = require('node:path');
 const { createCsrfProtection } = require('./security/csrf');
+const { actionableDatabaseTlsError } = require('./security/database-tls-errors');
 
 const { createAuthRouter } = require('./routes/auth');
 const { createConnectionsRouter } = require('./routes/connections');
@@ -164,6 +165,11 @@ function createApp({ config, store, db, emailVerification, sessionStore }) {
 
   app.use((err, req, res, _next) => {
     res.locals.csrfToken ||= '';
+    const actionableError = actionableDatabaseTlsError(err);
+    if (actionableError !== err) {
+      console.error(err.stack || err);
+      return res.status(502).send(actionableError.message);
+    }
     if (err.code === 'INVALID_CSRF_TOKEN') {
       if (req.accepts('json') && !req.accepts('html')) {
         return res.status(403).json({ success: false, message: err.message });

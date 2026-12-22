@@ -62,6 +62,9 @@ function loadConfig(env = process.env) {
       allowPrivateDbHosts: parseBoolean(env.ALLOW_PRIVATE_DB_HOSTS, false),
       databaseTlsRequired: parseBoolean(env.DATABASE_TLS_REQUIRED, true)
     },
+    internalDatabase: {
+      ssl: parseBoolean(env.INTERNAL_DB_SSL, false)
+    },
     credentials: {
       currentVersion: env.CREDENTIAL_ENCRYPTION_CURRENT_VERSION || 'v1',
       keyRing: env.CREDENTIAL_ENCRYPTION_KEYS || DEVELOPMENT_CREDENTIAL_KEY,
@@ -126,6 +129,10 @@ function validateConfig(config) {
     errors.push('DATABASE_TLS_REQUIRED must be true outside development.');
   }
 
+  if (config.nodeEnv !== 'development' && !config.internalDatabase.ssl) {
+    errors.push('INTERNAL_DB_SSL must be true outside development.');
+  }
+
   if (!['smtp', 'log'].includes(config.email.deliveryMode)) {
     errors.push('EMAIL_DELIVERY_MODE must be either smtp or log.');
   }
@@ -147,4 +154,4 @@ function validateConfig(config) {
   }
 }
 
-module.exports = { loadConfig, validateConfig };
+module.exports = { loadConfig, parseBoolean, validateConfig };

@@ -3,6 +3,8 @@
 const store = require('../store');
 const { createDatabaseConnectionPolicy } = require('../security/database-connection-policy');
 const { mysqlTransport } = require('../security/mysql-transport');
+const { postgresTlsOptions } = require('../security/postgres-tls');
+const { actionableDatabaseTlsError } = require('../security/database-tls-errors');
 const MySqlAdapter = require('./mysql-adapter');
 const PostgresAdapter = require('./postgres-adapter');
 
@@ -77,11 +79,8 @@ async function tryConnectPg(config, useSSL) {
     password: config.password,
     database: config.database_name || config.database || undefined,
     connectionTimeoutMillis: 10000,
-    ssl: false
+    ssl: postgresTlsOptions({ ...config, ssl: useSSL })
   };
-  if (useSSL) {
-    connConfig.ssl = { rejectUnauthorized: true, servername: config.servername || config.host };
-  }
   const client = new Client(connConfig);
   await client.connect();
   await client.end();
@@ -112,10 +111,14 @@ async function testConnection(config) {
     port: target.port
   };
 
-  if (dbType === 'postgres') {
-    await tryConnectPg(safeConfig, sslMode);
-  } else {
-    await tryConnectMySql(safeConfig, sslMode);
+  try {
+    if (dbType === 'postgres') {
+      await tryConnectPg(safeConfig, sslMode);
+    } else {
+      await tryConnectMySql(safeConfig, sslMode);
+    }
+  } catch (err) {
+    throw actionableDatabaseTlsError(err);
   }
 
   return { success: true, ssl: sslMode };

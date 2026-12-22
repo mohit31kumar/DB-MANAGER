@@ -1,4 +1,5 @@
 const express = require('express');
+const { actionableDatabaseTlsError } = require('../security/database-tls-errors');
 function createConnectionsRouter({ store, db }) {
   const router = express.Router();
   const { removePool, testConnection } = db;
@@ -144,7 +145,8 @@ function createConnectionsRouter({ store, db }) {
         result.note || (result.ssl ? 'Connection successful (SSL enabled).' : 'Connection successful!');
       res.json({ success: true, message: msg });
     } catch (err) {
-      res.json({ success: false, message: err.message });
+      const actionableError = actionableDatabaseTlsError(err);
+      res.json({ success: false, message: actionableError.message });
     }
   });
 
