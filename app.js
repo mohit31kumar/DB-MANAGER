@@ -19,6 +19,7 @@ function createApp({ config, store, db, emailVerification, sessionStore }) {
   const sessionTtlHours = config.session?.ttlHours || 24;
   const requestBodyLimit = config.requestBodyLimit || '100kb';
   const csrfEnabled = config.security?.csrfEnabled !== false;
+  app.locals.operationLimits = config.operations;
   if (config.isProduction && !sessionStore) {
     throw new Error('A persistent session store is required in production.');
   }

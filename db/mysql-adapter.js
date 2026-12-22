@@ -55,6 +55,7 @@ function getPoolConfig(config) {
 class MySqlAdapter extends DbAdapter {
   constructor(config, options = {}) {
     super(config);
+    this.dialect = 'mysql';
     this.capabilities = Object.freeze({ ...this.capabilities, storageEngines: true, tableCollations: true });
     this.pool = options.pool || mysql.createPool(getPoolConfig(config));
   }
@@ -258,28 +259,10 @@ class MySqlAdapter extends DbAdapter {
     );
   }
 
-  async runQuery(database, sql, params = []) {
-    const connection = await this.pool.getConnection();
-    try {
-      if (database) await connection.query(`USE ${quoteId(database)}`);
-      const [rows, fields] = await connection.query(sql, params);
-      if (Array.isArray(rows)) {
-        const columns = fields
-          ? fields.map((field) => field.name)
-          : rows.length > 0
-            ? Object.keys(rows[0])
-            : [];
-        return { columns, rows, affectedRows: rows.length };
-      }
-      return {
-        columns: [],
-        rows: [],
-        affectedRows: rows.affectedRows,
-        message: `Query OK. ${rows.affectedRows} row(s) affected.`
-      };
-    } finally {
-      connection.release();
-    }
+  async runQuery(database, sql, params = [], options = {}) {
+    return this.withConnection(database, (connection) =>
+      this.runQueryOnConnection(connection, sql, params, options)
+    );
   }
 
   async withTransaction(database, work) {
@@ -298,6 +281,78 @@ class MySqlAdapter extends DbAdapter {
     }
   }
 
+  async withConnection(database, work) {
+    const connection = await this.pool.getConnection();
+    try {
+      if (database) await connection.query(`USE ${quoteId(database)}`);
+      return await work(connection);
+    } finally {
+      connection.release();
+    }
+  }
+
+  async executeStatement(executor, sql, params = [], options = {}) {
+    return executor.query({ sql, timeout: options.timeoutMs || undefined }, params);
+  }
+
+  async runQueryOnConnection(executor, sql, params = [], options = {}) {
+    const [rows, fields] = await this.executeStatement(executor, sql, params, options);
+    if (Array.isArray(rows)) {
+      const columns = fields
+        ? fields.map((field) => field.name)
+        : rows.length > 0
+          ? Object.keys(rows[0])
+          : [];
+      return { columns, rows, affectedRows: rows.length };
+    }
+    return {
+      columns: [],
+      rows: [],
+      affectedRows: rows.affectedRows,
+      message: `Query OK. ${rows.affectedRows} row(s) affected.`
+    };
+  }
+
+  async *iterateTableRows(db, table, options = {}) {
+    const batchSize = Math.max(1, Math.min(Number(options.batchSize) || 500, 5000));
+    const maxRows = Math.max(1, Number(options.maxRows) || 100_000);
+    let offset = 0;
+    while (offset < maxRows) {
+      if (options.signal?.aborted) throw new Error('Operation cancelled.');
+      const limit = Math.min(batchSize, maxRows - offset);
+      const [rows] = await this.pool.query(
+        `SELECT * FROM ${quoteId(db)}.${quoteId(table)} LIMIT ? OFFSET ?`,
+        [limit, offset]
+      );
+      if (rows.length === 0) return;
+      for (const row of rows) yield row;
+      offset += rows.length;
+      if (rows.length < limit) return;
+    }
+  }
+
+  async *iterateQueryRows(database, sql, options = {}) {
+    const batchSize = Math.max(1, Math.min(Number(options.batchSize) || 500, 5000));
+    const maxRows = Math.max(1, Number(options.maxRows) || 10_000);
+    const connection = await this.pool.getConnection();
+    let offset = 0;
+    try {
+      if (database) await connection.query(`USE ${quoteId(database)}`);
+      while (offset < maxRows) {
+        if (options.signal?.aborted) throw new Error('Operation cancelled.');
+        const limit = Math.min(batchSize, maxRows - offset);
+        const pagedSql = `SELECT * FROM (${sql}) AS db_manager_export_query LIMIT ${limit} OFFSET ${offset}`;
+        const [rows] = await connection.query({ sql: pagedSql, timeout: options.timeoutMs || undefined }, []);
+        if (rows.length === 0) return;
+        for (const row of rows) yield row;
+        offset += rows.length;
+        if (rows.length < limit) return;
+      }
+    } finally {
+      connection.release();
+    }
+  }
+
   async getRowByKey(db, table, rowKey) {
     const predicate = mysqlPredicate(rowKey);
     const rows = await this.queryRaw(
@@ -309,130 +364,6 @@ class MySqlAdapter extends DbAdapter {
 
   escapeValue(val) {
     return mysql.escape(val);
-  }
-
-  async exportTable(db, table, options = {}) {
-    const schemaOnly = options.scope === 'schema';
-    const dataOnly = options.scope === 'data';
-
-    if (options.format === 'sql') {
-      let sql = `-- Database: ${db}\n-- Table: ${table}\n\n`;
-      if (!dataOnly) {
-        const createSQL = await this.getTableCreateSQL(db, table);
-        sql += `DROP TABLE IF EXISTS ${quoteId(table)};\n`;
-        sql += createSQL + ';\n';
-      }
-      if (!schemaOnly) {
-        const [rows] = await this.pool.query(`SELECT * FROM ${quoteId(db)}.${quoteId(table)}`);
-        const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
-        if (rows.length > 0) {
-          sql += '\n';
-          rows.forEach((row) => {
-            const vals = columns.map((col) => this.escapeValue(row[col]));
-            sql += `INSERT INTO ${quoteId(table)} (${columns.map((c) => quoteId(c)).join(', ')}) VALUES (${vals.join(', ')});\n`;
-          });
-        }
-      }
-      sql += '\n';
-      return { content: sql, filename: `${table}.sql`, contentType: 'text/sql' };
-    }
-
-    if (options.format === 'csv') {
-      const [columns] = await this.pool.query(`SHOW COLUMNS FROM ${quoteId(db)}.${quoteId(table)}`);
-      const colNames = columns.map((c) => c.Field);
-      let csv = colNames.join(',') + '\n';
-      if (!schemaOnly) {
-        const [rows] = await this.pool.query(`SELECT * FROM ${quoteId(db)}.${quoteId(table)}`);
-        rows.forEach((row) => {
-          csv +=
-            colNames
-              .map((col) => {
-                const val = row[col];
-                if (val === null) return '';
-                const str = String(val);
-                return str.includes(',') || str.includes('"') || str.includes('\n')
-                  ? '"' + str.replace(/"/g, '""') + '"'
-                  : str;
-              })
-              .join(',') + '\n';
-        });
-      }
-      return { content: csv, filename: `${table}.csv`, contentType: 'text/csv' };
-    }
-
-    if (options.format === 'json') {
-      if (schemaOnly) {
-        const [columns] = await this.pool.query(`SHOW COLUMNS FROM ${quoteId(db)}.${quoteId(table)}`);
-        return {
-          content: JSON.stringify({ table, columns }, null, 2),
-          filename: `${table}.json`,
-          contentType: 'application/json'
-        };
-      }
-      const [rows] = await this.pool.query(`SELECT * FROM ${quoteId(db)}.${quoteId(table)}`);
-      return {
-        content: JSON.stringify(rows, null, 2),
-        filename: `${table}.json`,
-        contentType: 'application/json'
-      };
-    }
-
-    throw new Error('Unsupported format.');
-  }
-
-  async exportDatabase(db, options = {}) {
-    const schemaOnly = options.scope === 'schema';
-    const dataOnly = options.scope === 'data';
-
-    if (options.format === 'sql') {
-      const tables = await this.getTables(db);
-      let sql = `-- Database: ${db}\n-- Export: ${new Date().toISOString()}\n\n`;
-      if (!dataOnly) {
-        sql += `CREATE DATABASE IF NOT EXISTS ${quoteId(db)};\n`;
-        sql += `USE ${quoteId(db)};\n\n`;
-      }
-      for (const table of tables) {
-        if (!dataOnly) {
-          const createSQL = await this.getTableCreateSQL(db, table);
-          sql += `DROP TABLE IF EXISTS ${quoteId(table)};\n`;
-          sql += createSQL + ';\n';
-        }
-        if (!schemaOnly) {
-          const [rows] = await this.pool.query(`SELECT * FROM ${quoteId(db)}.${quoteId(table)}`);
-          const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
-          if (rows.length > 0) {
-            sql += '\n';
-            rows.forEach((row) => {
-              const vals = columns.map((col) => this.escapeValue(row[col]));
-              sql += `INSERT INTO ${quoteId(table)} (${columns.map((c) => quoteId(c)).join(', ')}) VALUES (${vals.join(', ')});\n`;
-            });
-          }
-        }
-        sql += '\n';
-      }
-      return { content: sql, filename: `${db}.sql`, contentType: 'text/sql' };
-    }
-
-    if (options.format === 'json') {
-      const tables = await this.getTables(db);
-      const dump = {};
-      for (const table of tables) {
-        if (schemaOnly) {
-          const [columns] = await this.pool.query(`SHOW COLUMNS FROM ${quoteId(db)}.${quoteId(table)}`);
-          dump[table] = { columns };
-        } else {
-          const [rows] = await this.pool.query(`SELECT * FROM ${quoteId(db)}.${quoteId(table)}`);
-          dump[table] = rows;
-        }
-      }
-      return {
-        content: JSON.stringify(dump, null, 2),
-        filename: `${db}.json`,
-        contentType: 'application/json'
-      };
-    }
-
-    throw new Error('Unsupported format.');
   }
 
   async getServerInfo() {

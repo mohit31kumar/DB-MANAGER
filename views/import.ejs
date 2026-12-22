@@ -32,6 +32,10 @@
         <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
       </div>
     <% } %>
+    <div id="importProgress" class="alert alert-info d-none justify-content-between align-items-center gap-3" role="status">
+      <span id="importProgressText"></span>
+      <button type="button" class="btn btn-sm btn-outline-danger" id="cancelImport">Cancel</button>
+    </div>
 
     <ul class="nav nav-tabs" role="tablist">
       <li class="nav-item">
@@ -57,6 +61,17 @@
           <div class="mb-3">
             <label for="sqlfile" class="form-label">SQL File (.sql)</label>
             <input type="file" class="form-control" id="sqlfile" name="sqlfile" accept=".sql" required>
+            <div class="form-text">Files are processed from temporary disk storage. Quoted semicolons, MySQL DELIMITER blocks, and PostgreSQL dollar-quoted bodies are supported.</div>
+          </div>
+          <div class="mb-3">
+            <label for="sql-policy" class="form-label">Failure Policy</label>
+            <select class="form-select" id="sql-policy" name="policy">
+              <option value="atomic" selected>Stop on first error and roll back</option>
+              <option value="continue">Continue and report failed statements</option>
+            </select>
+            <% if (dbType === 'mysql') { %>
+              <div class="form-text">MySQL may auto-commit DDL statements even when atomic mode is selected.</div>
+            <% } %>
           </div>
           <div class="mb-3">
             <% if (dbType === 'mysql') { %>
@@ -97,6 +112,14 @@
           <div class="mb-3">
             <label for="csvfile" class="form-label">CSV File (.csv)</label>
             <input type="file" class="form-control" id="csvfile" name="csvfile" accept=".csv" required>
+            <div class="form-text">Quoted commas, escaped quotes, and multiline fields are supported.</div>
+          </div>
+          <div class="mb-3">
+            <label for="csv-policy" class="form-label">Failure Policy</label>
+            <select class="form-select" id="csv-policy" name="policy">
+              <option value="atomic" selected>Stop on first error and roll back</option>
+              <option value="continue">Continue and report failed records</option>
+            </select>
           </div>
           <div class="mb-3">
             <% if (dbType === 'mysql') { %>
@@ -112,5 +135,66 @@
     </div>
   </div>
 </div>
+
+<script>
+document.querySelectorAll('form[enctype="multipart/form-data"]').forEach(form => {
+  form.addEventListener('submit', async function(event) {
+    if (!window.crypto || typeof window.crypto.randomUUID !== 'function') return;
+    event.preventDefault();
+    const button = this.querySelector('button[type="submit"]');
+    const progress = document.getElementById('importProgress');
+    const progressText = document.getElementById('importProgressText');
+    const cancelButton = document.getElementById('cancelImport');
+    const requestController = new AbortController();
+    const operationId = window.crypto.randomUUID();
+    if (button) {
+      button.disabled = true;
+      button.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Processing...';
+    }
+    progress.classList.remove('d-none');
+    progress.classList.add('d-flex');
+    progressText.textContent = 'Uploading file to temporary storage...';
+    cancelButton.onclick = () => {
+      progressText.textContent = 'Cancelling import...';
+      requestController.abort();
+    };
+
+    const poll = window.setInterval(async () => {
+      try {
+        const response = await fetch('/import/progress/' + operationId);
+        const state = await response.json();
+        if (state.stage === 'processing') {
+          progressText.textContent = `Processed ${state.processed || 0}; succeeded ${state.succeeded || 0}; failed ${state.failed || 0}.`;
+        } else if (state.stage === 'failed') {
+          progressText.textContent = state.error || 'Import failed.';
+        }
+      } catch {}
+    }, 750);
+
+    try {
+      const response = await fetch(this.action, {
+        method: 'POST',
+        headers: { 'X-Operation-ID': operationId },
+        body: new FormData(this),
+        signal: requestController.signal
+      });
+      const html = await response.text();
+      document.open();
+      document.write(html);
+      document.close();
+    } catch (error) {
+      progress.className = 'alert alert-danger d-flex justify-content-between align-items-center gap-3';
+      progressText.textContent = error.name === 'AbortError' ? 'Import cancelled.' : 'Import request failed: ' + error.message;
+      cancelButton.classList.add('d-none');
+      if (button) {
+        button.disabled = false;
+        button.innerHTML = '<i class="bi bi-upload"></i> Retry Import';
+      }
+    } finally {
+      window.clearInterval(poll);
+    }
+  });
+});
+</script>
 
 <%- include('partials/footer') %>

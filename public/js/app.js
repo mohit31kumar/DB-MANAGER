@@ -131,7 +131,11 @@ document.addEventListener('DOMContentLoaded', function () {
       } else {
         showMessage(data.results.message || 'Query executed successfully.', 'success');
         infoDiv.textContent =
-          data.results.affectedRows + ' row(s) returned in ' + data.results.elapsed + 'ms';
+          data.results.affectedRows +
+          ' row(s) returned in ' +
+          data.results.elapsed +
+          'ms' +
+          (data.results.truncated ? ' (limited by server policy)' : '');
         exportBtn.disabled = false;
         renderResults(data.results);
         addToHistory(query);

@@ -30,7 +30,8 @@ module.exports = [
   {
     files: ['db/adapter.js'],
     rules: {
-      'no-unused-vars': 'off'
+      'no-unused-vars': 'off',
+      'require-yield': 'off'
     }
   },
   {

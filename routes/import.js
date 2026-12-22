@@ -1,237 +1,198 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const express = require('express');
-const router = express.Router();
 const multer = require('multer');
-const path = require('path');
+const { runCsvImport, runSqlImport } = require('../services/import-runner');
+
+const router = express.Router();
+const uploadDirectory = path.join(os.tmpdir(), 'db-manager-uploads');
+const uploadLimitBytes = Number.parseInt(process.env.UPLOAD_LIMIT_BYTES || String(50 * 1024 * 1024), 10);
+
+const upload = multer({
+  storage: multer.diskStorage({
+    destination(_req, _file, callback) {
+      fs.mkdir(uploadDirectory, { recursive: true }, (error) => callback(error, uploadDirectory));
+    },
+    filename(_req, file, callback) {
+      callback(null, `${crypto.randomUUID()}${path.extname(file.originalname).toLowerCase()}`);
+    }
+  }),
+  limits: { fileSize: uploadLimitBytes, files: 1 },
+  fileFilter(_req, file, callback) {
+    const extension = path.extname(file.originalname).toLowerCase();
+    const accepted = extension === '.sql' || extension === '.csv';
+    callback(accepted ? null : new Error('Only .sql and .csv files are allowed.'), accepted);
+  }
+});
+const operationProgress = new Map();
+
+function progressKey(userId, operationId) {
+  return `${userId}:${operationId}`;
+}
+
+function createProgressTracker(req, kind) {
+  const operationId = req.get('x-operation-id');
+  if (!operationId || !/^[a-f0-9-]{36}$/i.test(operationId)) return () => {};
+  const key = progressKey(req.session.user.id, operationId);
+  const update = (values) => {
+    operationProgress.set(key, { kind, updatedAt: Date.now(), ...values });
+  };
+  update({ stage: 'processing', processed: 0, succeeded: 0, failed: 0 });
+  const timer = setTimeout(() => operationProgress.delete(key), 5 * 60 * 1000);
+  timer.unref?.();
+  return update;
+}
 
 router.use((req, res, next) => {
   if (!req.adapter) return res.redirect('/');
   next();
 });
 
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: parseInt(process.env.UPLOAD_LIMIT_BYTES || String(10 * 1024 * 1024), 10) },
-  fileFilter: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    if (ext === '.sql' || ext === '.csv') {
-      cb(null, true);
-    } else {
-      cb(new Error('Only .sql and .csv files are allowed.'));
-    }
-  }
-});
+function importLimits(req) {
+  const configured = req.app.locals.operationLimits || {};
+  return {
+    maxRows: configured.importMaxRows || 100_000,
+    maxStatements: configured.importMaxStatements || 10_000,
+    statementMaxBytes: configured.importStatementMaxBytes || 2 * 1024 * 1024,
+    statementTimeoutMs: configured.importStatementTimeoutMs || 30_000,
+    fieldMaxBytes: configured.csvFieldMaxBytes || 1024 * 1024
+  };
+}
 
-async function getDatabasesList(adapter) {
-  return await adapter.getDatabases();
+function operationController(req, res) {
+  const controller = new AbortController();
+  req.once('aborted', () => controller.abort());
+  res.once('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+  return controller;
+}
+
+async function removeUpload(file) {
+  if (file?.path) await fs.promises.unlink(file.path).catch(() => {});
+}
+
+async function renderImport(req, res, values = {}, status = 200) {
+  const databases = await req.adapter.getDatabases().catch(() => []);
+  return res.status(status).render('import', {
+    user: req.session.user,
+    databases,
+    error: values.error || null,
+    success: values.success || null,
+    dbType: req.connConfig ? req.connConfig.db_type : null
+  });
 }
 
 router.get('/', async (req, res) => {
   try {
-    const databases = await getDatabasesList(req.adapter);
-    res.render('import', {
-      user: req.session.user,
-      databases,
-      error: null,
-      success: null,
-      dbType: req.connConfig ? req.connConfig.db_type : null
-    });
-  } catch (err) {
-    res.render('import', {
+    return await renderImport(req, res);
+  } catch (error) {
+    return res.status(500).render('import', {
       user: req.session.user,
       databases: [],
-      error: err.message,
+      error: error.message,
       success: null,
       dbType: req.connConfig ? req.connConfig.db_type : null
     });
   }
 });
 
+router.get('/progress/:operationId', (req, res) => {
+  if (!/^[a-f0-9-]{36}$/i.test(req.params.operationId)) {
+    return res.status(400).json({ error: 'Invalid operation identifier.' });
+  }
+  const progress = operationProgress.get(progressKey(req.session.user.id, req.params.operationId));
+  return res.json(progress || { stage: 'waiting', processed: 0, succeeded: 0, failed: 0 });
+});
+
 router.post('/sql', upload.single('sqlfile'), async (req, res) => {
+  let reportProgress = () => {};
   try {
-    const databases = await getDatabasesList(req.adapter);
-
-    if (!req.file) {
-      return res.render('import', {
-        user: req.session.user,
-        databases,
-        error: 'No file uploaded.',
-        success: null,
-        dbType: req.connConfig ? req.connConfig.db_type : null
-      });
+    if (!req.file) return await renderImport(req, res, { error: 'No SQL file uploaded.' }, 400);
+    const controller = operationController(req, res);
+    reportProgress = createProgressTracker(req, 'sql');
+    const result = await runSqlImport({
+      adapter: req.adapter,
+      database: req.body.database || null,
+      filePath: req.file.path,
+      policy: req.body.policy,
+      disableForeignKeys: req.body.disableFK === '1' && req.connConfig && req.connConfig.db_type === 'mysql',
+      limits: importLimits(req),
+      signal: controller.signal,
+      onProgress: reportProgress
+    });
+    reportProgress({ stage: 'complete', ...result });
+    const summary = `${result.succeeded} of ${result.processed} SQL statement(s) executed.`;
+    if (result.failed > 0) {
+      const details = result.errors
+        .slice(0, 3)
+        .map((item) => `Statement ${item.statement}: ${item.error}`)
+        .join(' ');
+      return await renderImport(req, res, { error: `${summary} ${details}` }, 400);
     }
-
-    const database = req.body.database || null;
-    const disableFK = req.body.disableFK === '1' && req.connConfig && req.connConfig.db_type === 'mysql';
-
-    const sql = req.file.buffer.toString('utf8');
-    const statements = sql
-      .split(';')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-
-    let executed = 0;
-    const errors = [];
-
-    await req.adapter.withTransaction(database, async (client) => {
-      if (disableFK) await client.query('SET FOREIGN_KEY_CHECKS = 0');
-      try {
-        for (const stmt of statements) {
-          try {
-            await client.query(stmt);
-            executed++;
-          } catch (err) {
-            errors.push({ statement: stmt.substring(0, 100), error: err.message });
-          }
-        }
-      } finally {
-        if (disableFK) await client.query('SET FOREIGN_KEY_CHECKS = 1').catch(() => {});
-      }
-    });
-
-    const errorMsg =
-      errors.length > 0
-        ? `${executed} statement(s) executed. ${errors.length} error(s): ${errors.map((e) => e.error).join('; ')}`
-        : null;
-    const successMsg = errors.length === 0 ? `${executed} statement(s) executed successfully.` : null;
-
-    res.render('import', {
-      user: req.session.user,
-      databases,
-      error: errorMsg,
-      success: successMsg,
-      dbType: req.connConfig ? req.connConfig.db_type : null
-    });
-  } catch (err) {
-    const databases = await getDatabasesList(req.adapter).catch(() => []);
-    res.render('import', {
-      user: req.session.user,
-      databases,
-      error: err.message,
-      success: null,
-      dbType: req.connConfig ? req.connConfig.db_type : null
-    });
+    return await renderImport(req, res, { success: summary });
+  } catch (error) {
+    reportProgress({ stage: 'failed', error: error.message });
+    if (res.destroyed) return;
+    return await renderImport(req, res, { error: error.message }, 400);
+  } finally {
+    await removeUpload(req.file);
   }
 });
 
 router.post('/csv', upload.single('csvfile'), async (req, res) => {
+  let reportProgress = () => {};
   try {
-    const databases = await getDatabasesList(req.adapter);
-
-    if (!req.file) {
-      return res.render('import', {
-        user: req.session.user,
-        databases,
-        error: 'No file uploaded.',
-        success: null,
-        dbType: req.connConfig ? req.connConfig.db_type : null
-      });
-    }
-
+    if (!req.file) return await renderImport(req, res, { error: 'No CSV file uploaded.' }, 400);
     const database = req.body.database;
     const table = req.body.table;
-    const disableFK = req.body.disableFK === '1' && req.connConfig && req.connConfig.db_type === 'mysql';
     if (!database || !table) {
-      return res.render('import', {
-        user: req.session.user,
-        databases,
-        error: 'Database and table are required.',
-        success: null,
-        dbType: req.connConfig ? req.connConfig.db_type : null
-      });
+      return await renderImport(req, res, { error: 'Database and table are required.' }, 400);
     }
-
-    const csv = req.file.buffer.toString('utf8');
-    const lines = csv.split('\n').filter((l) => l.trim().length > 0);
-    if (lines.length < 2) {
-      return res.render('import', {
-        user: req.session.user,
-        databases,
-        error: 'CSV must have a header row and at least one data row.',
-        success: null,
-        dbType: req.connConfig ? req.connConfig.db_type : null
-      });
+    const controller = operationController(req, res);
+    reportProgress = createProgressTracker(req, 'csv');
+    const result = await runCsvImport({
+      adapter: req.adapter,
+      database,
+      table,
+      filePath: req.file.path,
+      delimiter: req.body.delimiter || ',',
+      policy: req.body.policy,
+      disableForeignKeys: req.body.disableFK === '1' && req.connConfig && req.connConfig.db_type === 'mysql',
+      limits: importLimits(req),
+      signal: controller.signal,
+      onProgress: reportProgress
+    });
+    reportProgress({ stage: 'complete', ...result });
+    const summary = `${result.succeeded} of ${result.processed} CSV record(s) inserted into ${table}.`;
+    if (result.failed > 0) {
+      const details = result.errors
+        .slice(0, 3)
+        .map((item) => `Record ${item.record}: ${item.error}`)
+        .join(' ');
+      return await renderImport(req, res, { error: `${summary} ${details}` }, 400);
     }
-
-    const delimiter = req.body.delimiter || ',';
-    const headers = parseCSVLine(lines[0], delimiter);
-
-    let inserted = 0;
-    const errors = [];
-
-    await req.adapter.withTransaction(database, async (client) => {
-      if (disableFK) await client.query('SET FOREIGN_KEY_CHECKS = 0');
-      try {
-        for (let i = 1; i < lines.length; i++) {
-          try {
-            const valuesArr = parseCSVLine(lines[i], delimiter);
-            const values = {};
-            headers.forEach((h, idx) => {
-              values[h] = idx < valuesArr.length ? valuesArr[idx] : null;
-            });
-            await req.adapter.insertRow(database, table, values, client);
-            inserted++;
-          } catch (err) {
-            errors.push({ line: i + 1, error: err.message });
-          }
-        }
-      } finally {
-        if (disableFK) await client.query('SET FOREIGN_KEY_CHECKS = 1').catch(() => {});
-      }
-    });
-
-    const errorMsg = errors.length > 0 ? `${inserted} row(s) inserted. ${errors.length} error(s).` : null;
-    const successMsg = errors.length === 0 ? `${inserted} row(s) inserted successfully into ${table}.` : null;
-
-    res.render('import', {
-      user: req.session.user,
-      databases,
-      error: errorMsg,
-      success: successMsg,
-      dbType: req.connConfig ? req.connConfig.db_type : null
-    });
-  } catch (err) {
-    const databases = await getDatabasesList(req.adapter).catch(() => []);
-    res.render('import', {
-      user: req.session.user,
-      databases,
-      error: err.message,
-      success: null,
-      dbType: req.connConfig ? req.connConfig.db_type : null
-    });
+    return await renderImport(req, res, { success: summary });
+  } catch (error) {
+    reportProgress({ stage: 'failed', error: error.message });
+    if (res.destroyed) return;
+    return await renderImport(req, res, { error: error.message }, 400);
+  } finally {
+    await removeUpload(req.file);
   }
 });
 
-function parseCSVLine(line, delimiter) {
-  const result = [];
-  let current = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (i + 1 < line.length && line[i + 1] === '"') {
-          current += '"';
-          i++;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        current += ch;
-      }
-    } else {
-      if (ch === '"') {
-        inQuotes = true;
-      } else if (ch === delimiter) {
-        result.push(current.trim());
-        current = '';
-      } else {
-        current += ch;
-      }
-    }
-  }
-  result.push(current.trim());
-  return result;
-}
+router.use(async (error, req, res, _next) => {
+  await removeUpload(req.file);
+  const message =
+    error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE'
+      ? `Upload exceeds the ${uploadLimitBytes}-byte limit.`
+      : error.message;
+  return renderImport(req, res, { error: message }, 400);
+});
 
 module.exports = router;

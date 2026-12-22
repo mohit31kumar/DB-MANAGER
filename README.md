@@ -100,15 +100,18 @@ _Import SQL dumps and CSV files, export results in multiple formats._
 - EXPLAIN query support
 - SQL formatting/prettification
 - Export results as CSV, SQL, or JSON
+- Server-enforced row and execution-time limits for interactive and exported queries
 - Query history (localStorage)
 - Ctrl+Enter keyboard shortcut
 
 ### Import/Export
 
-- Import SQL dump files with error reporting
-- Import CSV files with column mapping
-- Export query results in multiple formats
-- Custom CSV delimiter support
+- Stream SQL and CSV uploads from disk without loading the complete file into memory
+- Parse MySQL `DELIMITER` routines and PostgreSQL dollar-quoted function bodies
+- Choose atomic rollback or continue-on-error import behavior with live progress and cancellation
+- Import quoted, escaped, and multiline CSV records with a custom delimiter
+- Stream table and database exports as SQL, CSV, or JSON with row and byte limits
+- Export bounded query results with sanitized download filenames
 
 ### UI/UX
 
@@ -218,7 +221,18 @@ CSRF_ENABLED=true
 AUTH_MAX_FAILED_ATTEMPTS=5
 AUTH_LOCKOUT_MINUTES=15
 REQUEST_BODY_LIMIT=100kb
-UPLOAD_LIMIT_BYTES=10485760
+UPLOAD_LIMIT_BYTES=52428800
+QUERY_MAX_ROWS=500
+QUERY_EXPORT_MAX_ROWS=10000
+QUERY_TIMEOUT_MS=30000
+EXPORT_MAX_ROWS=100000
+EXPORT_MAX_BYTES=104857600
+EXPORT_BATCH_ROWS=500
+IMPORT_MAX_ROWS=100000
+IMPORT_MAX_STATEMENTS=10000
+IMPORT_STATEMENT_MAX_BYTES=2097152
+IMPORT_STATEMENT_TIMEOUT_MS=30000
+CSV_FIELD_MAX_BYTES=1048576
 
 # Encrypt saved database credentials (generate with: openssl rand -base64 32)
 CREDENTIAL_ENCRYPTION_CURRENT_VERSION=v1
@@ -299,7 +313,7 @@ db-manager/
 ├── infrastructure/        # Internal schema migration runner
 ├── store.js               # MySQL store (users, connections, saved queries)
 ├── security/              # Outbound database target policy
-├── services/              # Email delivery and verification services
+├── services/              # Email, streaming import/export, and query-limit services
 ├── routes/
 │   ├── auth.js            # Login/register/logout
 │   ├── connections.js     # Connection management
@@ -327,6 +341,7 @@ db-manager/
 - Mandatory certificate-verified **TLS** for user-managed database connections
 - Private, local, link-local, reserved, and metadata database targets are blocked
 - Helmet security headers and bounded JSON, form, and upload request sizes
+- Bounded query execution plus row-, statement-, field-, and byte-limited imports and exports
 
 Existing plaintext credentials are encrypted automatically during the Phase 1 startup migration.
 Existing saved connections without TLS remain blocked until they are edited and saved with TLS.

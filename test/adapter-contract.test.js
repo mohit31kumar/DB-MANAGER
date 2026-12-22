@@ -18,7 +18,7 @@ const {
 
 test('adapter contract exposes versioned cross-database capabilities', () => {
   const adapter = new DbAdapter({});
-  assert.equal(adapter.contractVersion, 2);
+  assert.equal(adapter.contractVersion, 3);
   assert.deepEqual(adapter.capabilities, {
     databaseSelection: true,
     compositePrimaryKeys: true,
@@ -65,7 +65,8 @@ test('DDL and pagination inputs are normalized through explicit allowlists', () 
 test('MySQL query and transaction operations stay on one selected connection', async () => {
   const events = [];
   const connection = {
-    async query(sql) {
+    async query(input) {
+      const sql = typeof input === 'string' ? input : input.sql;
       events.push(sql);
       if (sql.startsWith('SELECT')) return [[{ value: 1 }], [{ name: 'value' }]];
       return [[], []];
@@ -105,8 +106,12 @@ test('MySQL query and transaction operations stay on one selected connection', a
 test('PostgreSQL selects the requested database pool and applies valid alter statements', async () => {
   const statements = [];
   const client = {
-    async query(sql) {
+    async query(input) {
+      const sql = typeof input === 'string' ? input : input.text;
       statements.push(sql);
+      if (sql.includes('current_database')) {
+        return { rows: [{ database: 'analytics' }], fields: [{ name: 'database' }], rowCount: 1 };
+      }
       return { rows: [], fields: [], rowCount: 0 };
     },
     release() {

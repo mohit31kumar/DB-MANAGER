@@ -11,6 +11,8 @@ test('loads safe development defaults', () => {
   assert.equal(config.port, 3000);
   assert.equal(config.registrationEnabled, true);
   assert.equal(config.email.deliveryMode, 'log');
+  assert.equal(config.operations.queryMaxRows, 500);
+  assert.equal(config.operations.exportMaxRows, 100_000);
   assert.doesNotThrow(() => validateConfig(config));
 });
 

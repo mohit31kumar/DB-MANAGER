@@ -4,7 +4,8 @@ class DbAdapter {
   constructor(config) {
     this.config = config;
     this.closed = false;
-    this.contractVersion = 2;
+    this.contractVersion = 3;
+    this.dialect = 'unknown';
     this.capabilities = Object.freeze({
       databaseSelection: true,
       compositePrimaryKeys: true,
@@ -102,12 +103,32 @@ class DbAdapter {
     throw new Error('changeCollation not implemented');
   }
 
-  async runQuery(database, sql, params) {
+  async runQuery(database, sql, params, options) {
     throw new Error('runQuery not implemented');
   }
 
   async withTransaction(database, work) {
     throw new Error('withTransaction not implemented');
+  }
+
+  async withConnection(database, work) {
+    throw new Error('withConnection not implemented');
+  }
+
+  async executeStatement(executor, sql, params, options) {
+    throw new Error('executeStatement not implemented');
+  }
+
+  async runQueryOnConnection(executor, sql, params, options) {
+    throw new Error('runQueryOnConnection not implemented');
+  }
+
+  async *iterateTableRows(db, table, options) {
+    throw new Error('iterateTableRows not implemented');
+  }
+
+  async *iterateQueryRows(database, sql, options) {
+    throw new Error('iterateQueryRows not implemented');
   }
 
   quoteIdentifier(_value) {
@@ -116,14 +137,6 @@ class DbAdapter {
 
   escapeValue(_value) {
     throw new Error('escapeValue not implemented');
-  }
-
-  async exportTable(db, table, options) {
-    throw new Error('exportTable not implemented');
-  }
-
-  async exportDatabase(db, options) {
-    throw new Error('exportDatabase not implemented');
   }
 
   async getServerInfo() {

@@ -28,7 +28,28 @@ function loadConfig(env = process.env) {
     sessionSecret: env.SESSION_SECRET || '',
     registrationEnabled: parseBoolean(env.REGISTRATION_ENABLED, true),
     requestBodyLimit: env.REQUEST_BODY_LIMIT || '100kb',
-    uploadLimitBytes: parsePositiveInteger(env.UPLOAD_LIMIT_BYTES, 10 * 1024 * 1024, 'UPLOAD_LIMIT_BYTES'),
+    uploadLimitBytes: parsePositiveInteger(env.UPLOAD_LIMIT_BYTES, 50 * 1024 * 1024, 'UPLOAD_LIMIT_BYTES'),
+    operations: {
+      queryMaxRows: parsePositiveInteger(env.QUERY_MAX_ROWS, 500, 'QUERY_MAX_ROWS'),
+      queryExportMaxRows: parsePositiveInteger(env.QUERY_EXPORT_MAX_ROWS, 10_000, 'QUERY_EXPORT_MAX_ROWS'),
+      queryTimeoutMs: parsePositiveInteger(env.QUERY_TIMEOUT_MS, 30_000, 'QUERY_TIMEOUT_MS'),
+      exportMaxRows: parsePositiveInteger(env.EXPORT_MAX_ROWS, 100_000, 'EXPORT_MAX_ROWS'),
+      exportMaxBytes: parsePositiveInteger(env.EXPORT_MAX_BYTES, 100 * 1024 * 1024, 'EXPORT_MAX_BYTES'),
+      exportBatchRows: parsePositiveInteger(env.EXPORT_BATCH_ROWS, 500, 'EXPORT_BATCH_ROWS'),
+      importMaxRows: parsePositiveInteger(env.IMPORT_MAX_ROWS, 100_000, 'IMPORT_MAX_ROWS'),
+      importMaxStatements: parsePositiveInteger(env.IMPORT_MAX_STATEMENTS, 10_000, 'IMPORT_MAX_STATEMENTS'),
+      importStatementMaxBytes: parsePositiveInteger(
+        env.IMPORT_STATEMENT_MAX_BYTES,
+        2 * 1024 * 1024,
+        'IMPORT_STATEMENT_MAX_BYTES'
+      ),
+      importStatementTimeoutMs: parsePositiveInteger(
+        env.IMPORT_STATEMENT_TIMEOUT_MS,
+        30_000,
+        'IMPORT_STATEMENT_TIMEOUT_MS'
+      ),
+      csvFieldMaxBytes: parsePositiveInteger(env.CSV_FIELD_MAX_BYTES, 1024 * 1024, 'CSV_FIELD_MAX_BYTES')
+    },
     session: {
       ttlHours: parsePositiveInteger(env.SESSION_TTL_HOURS, 24, 'SESSION_TTL_HOURS')
     },

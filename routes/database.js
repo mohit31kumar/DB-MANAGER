@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { streamDatabaseExport } = require('../services/export-stream');
 
 router.use((req, res, next) => {
   if (!req.adapter) return res.redirect('/');
@@ -44,12 +45,30 @@ router.post('/:name/export', async (req, res) => {
   const dbName = req.params.name;
   const { format, scope } = req.body;
   try {
-    const result = await req.adapter.exportDatabase(dbName, { format, scope });
-    res.setHeader('Content-Type', result.contentType);
-    res.setHeader('Content-Disposition', `attachment; filename=${result.filename}`);
-    return res.send(result.content);
+    const limits = req.app.locals.operationLimits || {};
+    const controller = new AbortController();
+    res.once('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    return await streamDatabaseExport({
+      adapter: req.adapter,
+      db: dbName,
+      options: {
+        format,
+        scope,
+        maxRows: limits.exportMaxRows,
+        maxBytes: limits.exportMaxBytes,
+        batchSize: limits.exportBatchRows
+      },
+      res,
+      signal: controller.signal
+    });
   } catch (err) {
     console.error(err);
+    if (res.headersSent) {
+      res.destroy(err);
+      return;
+    }
     res.redirect(`/database/${dbName}?error=` + encodeURIComponent(err.message));
   }
 });

@@ -87,6 +87,7 @@ function normalizeType(col) {
 class PostgresAdapter extends DbAdapter {
   constructor(config, options = {}) {
     super(config);
+    this.dialect = 'postgres';
     this.database = config.database_name || config.database || 'postgres';
     this.pools = {};
     this.poolFactory = options.poolFactory || ((poolConfig) => new Pool(poolConfig));
@@ -357,11 +358,8 @@ class PostgresAdapter extends DbAdapter {
     throw new Error('Table collation changes are not supported by PostgreSQL.');
   }
 
-  async runQuery(database, sql, params = []) {
-    const res = await this.poolFor(database || this.database).query(sql, params);
-    const rows = res.rows;
-    const columns = rows.length > 0 ? Object.keys(rows[0]) : res.fields ? res.fields.map((f) => f.name) : [];
-    return { columns, rows, affectedRows: res.rowCount };
+  async runQuery(database, sql, params = [], options = {}) {
+    return this.withConnection(database, (client) => this.runQueryOnConnection(client, sql, params, options));
   }
 
   async withTransaction(database, work) {
@@ -374,6 +372,73 @@ class PostgresAdapter extends DbAdapter {
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
       throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async withConnection(database, work) {
+    const client = await this.poolFor(database || this.database).connect();
+    try {
+      return await work(client);
+    } finally {
+      client.release();
+    }
+  }
+
+  async executeStatement(executor, sql, params = [], options = {}) {
+    return executor.query({
+      text: sql,
+      values: params,
+      query_timeout: options.timeoutMs || undefined
+    });
+  }
+
+  async runQueryOnConnection(executor, sql, params = [], options = {}) {
+    const result = await this.executeStatement(executor, sql, params, options);
+    const rows = result.rows || [];
+    const columns = result.fields ? result.fields.map((field) => field.name) : [];
+    return { columns, rows, affectedRows: result.rowCount };
+  }
+
+  async *iterateTableRows(db, table, options = {}) {
+    const batchSize = Math.max(1, Math.min(Number(options.batchSize) || 500, 5000));
+    const maxRows = Math.max(1, Number(options.maxRows) || 100_000);
+    let offset = 0;
+    while (offset < maxRows) {
+      if (options.signal?.aborted) throw new Error('Operation cancelled.');
+      const limit = Math.min(batchSize, maxRows - offset);
+      const rows = await this.queryRawOn(db, `SELECT * FROM ${quoteId(table)} LIMIT $1 OFFSET $2`, [
+        limit,
+        offset
+      ]);
+      if (rows.length === 0) return;
+      for (const row of rows) yield row;
+      offset += rows.length;
+      if (rows.length < limit) return;
+    }
+  }
+
+  async *iterateQueryRows(database, sql, options = {}) {
+    const batchSize = Math.max(1, Math.min(Number(options.batchSize) || 500, 5000));
+    const maxRows = Math.max(1, Number(options.maxRows) || 10_000);
+    const client = await this.poolFor(database || this.database).connect();
+    let offset = 0;
+    try {
+      while (offset < maxRows) {
+        if (options.signal?.aborted) throw new Error('Operation cancelled.');
+        const limit = Math.min(batchSize, maxRows - offset);
+        const pagedSql = `SELECT * FROM (${sql}) AS db_manager_export_query LIMIT ${limit} OFFSET ${offset}`;
+        const result = await client.query({
+          text: pagedSql,
+          query_timeout: options.timeoutMs || undefined
+        });
+        const rows = result.rows || [];
+        if (rows.length === 0) return;
+        for (const row of rows) yield row;
+        offset += rows.length;
+        if (rows.length < limit) return;
+      }
     } finally {
       client.release();
     }
@@ -397,138 +462,6 @@ class PostgresAdapter extends DbAdapter {
     if (val instanceof Date) return `'${val.toISOString().replace(/'/g, "''")}'`;
     if (typeof val === 'object') return `'${JSON.stringify(val).replace(/'/g, "''")}'::jsonb`;
     return "'" + String(val).replace(/'/g, "''") + "'";
-  }
-
-  async exportTable(db, table, options = {}) {
-    const schemaOnly = options.scope === 'schema';
-    const dataOnly = options.scope === 'data';
-
-    if (options.format === 'sql') {
-      let sql = `-- Database: ${db}\n-- Table: ${table}\n\n`;
-      if (!dataOnly) {
-        const createSQL = await this.getTableCreateSQL(db, table);
-        sql += `DROP TABLE IF EXISTS ${quoteId(table)};\n`;
-        sql += createSQL + ';\n';
-      }
-      if (!schemaOnly) {
-        const rows = await this.queryRawOn(db, `SELECT * FROM ${quoteId(table)}`);
-        const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
-        if (rows.length > 0) {
-          sql += '\n';
-          rows.forEach((row) => {
-            const vals = columns.map((col) => this.escapeValue(row[col]));
-            sql += `INSERT INTO ${quoteId(table)} (${columns.map((c) => quoteId(c)).join(', ')}) VALUES (${vals.join(', ')});\n`;
-          });
-        }
-      }
-      sql += '\n';
-      return { content: sql, filename: `${table}.sql`, contentType: 'text/sql' };
-    }
-
-    if (options.format === 'csv') {
-      const columns = await this.queryRawOn(
-        db,
-        `SELECT column_name FROM information_schema.columns WHERE table_catalog = $1::text AND table_schema = current_schema() AND table_name = $2::text ORDER BY ordinal_position`,
-        [db, table]
-      );
-      const colNames = columns.map((c) => c.column_name);
-      let csv = colNames.join(',') + '\n';
-      if (!schemaOnly) {
-        const rows = await this.queryRawOn(db, `SELECT * FROM ${quoteId(table)}`);
-        rows.forEach((row) => {
-          csv +=
-            colNames
-              .map((col) => {
-                const val = row[col];
-                if (val === null) return '';
-                const str = String(val);
-                return str.includes(',') || str.includes('"') || str.includes('\n')
-                  ? '"' + str.replace(/"/g, '""') + '"'
-                  : str;
-              })
-              .join(',') + '\n';
-        });
-      }
-      return { content: csv, filename: `${table}.csv`, contentType: 'text/csv' };
-    }
-
-    if (options.format === 'json') {
-      if (schemaOnly) {
-        const columns = await this.queryRawOn(
-          db,
-          `SELECT column_name, data_type FROM information_schema.columns WHERE table_catalog = $1::text AND table_schema = current_schema() AND table_name = $2::text ORDER BY ordinal_position`,
-          [db, table]
-        );
-        return {
-          content: JSON.stringify({ table, columns }, null, 2),
-          filename: `${table}.json`,
-          contentType: 'application/json'
-        };
-      }
-      const rows = await this.queryRawOn(db, `SELECT * FROM ${quoteId(table)}`);
-      return {
-        content: JSON.stringify(rows, null, 2),
-        filename: `${table}.json`,
-        contentType: 'application/json'
-      };
-    }
-
-    throw new Error('Unsupported format.');
-  }
-
-  async exportDatabase(db, options = {}) {
-    const schemaOnly = options.scope === 'schema';
-    const dataOnly = options.scope === 'data';
-
-    if (options.format === 'sql') {
-      const tables = await this.getTables(db);
-      let sql = `-- Database: ${db}\n-- Export: ${new Date().toISOString()}\n\n`;
-      for (const table of tables) {
-        if (!dataOnly) {
-          const createSQL = await this.getTableCreateSQL(db, table);
-          sql += `DROP TABLE IF EXISTS ${quoteId(table)};\n`;
-          sql += createSQL + ';\n';
-        }
-        if (!schemaOnly) {
-          const rows = await this.queryRawOn(db, `SELECT * FROM ${quoteId(table)}`);
-          const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
-          if (rows.length > 0) {
-            sql += '\n';
-            rows.forEach((row) => {
-              const vals = columns.map((col) => this.escapeValue(row[col]));
-              sql += `INSERT INTO ${quoteId(table)} (${columns.map((c) => quoteId(c)).join(', ')}) VALUES (${vals.join(', ')});\n`;
-            });
-          }
-        }
-        sql += '\n';
-      }
-      return { content: sql, filename: `${db}.sql`, contentType: 'text/sql' };
-    }
-
-    if (options.format === 'json') {
-      const tables = await this.getTables(db);
-      const dump = {};
-      for (const table of tables) {
-        if (schemaOnly) {
-          const columns = await this.queryRawOn(
-            db,
-            `SELECT column_name, data_type FROM information_schema.columns WHERE table_catalog = $1::text AND table_schema = current_schema() AND table_name = $2::text ORDER BY ordinal_position`,
-            [db, table]
-          );
-          dump[table] = { columns };
-        } else {
-          const rows = await this.queryRawOn(db, `SELECT * FROM ${quoteId(table)}`);
-          dump[table] = rows;
-        }
-      }
-      return {
-        content: JSON.stringify(dump, null, 2),
-        filename: `${db}.json`,
-        contentType: 'application/json'
-      };
-    }
-
-    throw new Error('Unsupported format.');
   }
 
   async getServerInfo() {

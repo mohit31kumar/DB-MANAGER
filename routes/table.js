@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { decodeRowKey, encodeRowKey } = require('../db/row-key');
 const { normalizePagination } = require('../db/validation');
+const { streamTableExport } = require('../services/export-stream');
 
 router.use((req, res, next) => {
   if (!req.adapter) return res.redirect('/');
@@ -313,11 +314,30 @@ router.post('/:db/:table/export', async (req, res) => {
   const { db, table } = req.params;
   const { format, scope } = req.body;
   try {
-    const result = await req.adapter.exportTable(db, table, { format, scope });
-    res.setHeader('Content-Type', result.contentType);
-    res.setHeader('Content-Disposition', `attachment; filename=${result.filename}`);
-    return res.send(result.content);
+    const limits = req.app.locals.operationLimits || {};
+    const controller = new AbortController();
+    res.once('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    return await streamTableExport({
+      adapter: req.adapter,
+      db,
+      table,
+      options: {
+        format,
+        scope,
+        maxRows: limits.exportMaxRows,
+        maxBytes: limits.exportMaxBytes,
+        batchSize: limits.exportBatchRows
+      },
+      res,
+      signal: controller.signal
+    });
   } catch (err) {
+    if (res.headersSent) {
+      res.destroy(err);
+      return;
+    }
     res.redirect(`/table/${db}/${table}/export?error=` + encodeURIComponent(err.message));
   }
 });
