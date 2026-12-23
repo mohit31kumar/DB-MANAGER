@@ -10,7 +10,11 @@ services:
     volumes:
       - db-manager-data:/var/lib/mysql
     healthcheck:
-      test: ['CMD-SHELL', 'mysqladmin ping -h 127.0.0.1 --silent']
+      test:
+        [
+          'CMD-SHELL',
+          'MYSQL_PWD="$$MYSQL_PASSWORD" mysql -h 127.0.0.1 -u "$$MYSQL_USER" "$$MYSQL_DATABASE" --batch --skip-column-names -e "SELECT 1" >/dev/null'
+        ]
       interval: 5s
       timeout: 5s
       retries: 30

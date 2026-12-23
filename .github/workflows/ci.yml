@@ -126,6 +126,9 @@ jobs:
           docker compose stop app
           test "$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq app)")" = "0"
           docker compose logs app | grep '"event":"shutdown_complete"'
+      - name: Collect container startup diagnostics
+        if: failure()
+        run: docker compose logs --no-color app
       - name: Remove test stack
         if: always()
         run: |
