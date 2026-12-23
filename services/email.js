@@ -27,6 +27,10 @@ function createEmailService(config, { logger = console, transporter } = {}) {
       host: smtp.host,
       port: smtp.port,
       secure: smtp.secure,
+      requireTLS: config.isProduction && !smtp.secure,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 30000,
       auth: smtp.user ? { user: smtp.user, pass: smtp.password } : undefined
     });
 

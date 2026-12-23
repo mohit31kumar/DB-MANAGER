@@ -6,7 +6,7 @@ function handleError(err, req, res, next) {
   if (res.headersSent) return next(err);
   const actionableError = actionableDatabaseTlsError(err);
   if (actionableError !== err) {
-    console.error(err.code || 'Database TLS error');
+    req.app.locals.logger.reportError('database_tls_error', err, { requestId: req.requestId });
     return res.status(502).send(actionableError.message);
   }
   if (err.code === 'INVALID_CSRF_TOKEN') {
@@ -17,7 +17,7 @@ function handleError(err, req, res, next) {
   }
   if (err.type === 'entity.too.large') return res.status(413).send('Request body too large.');
   if (err.type === 'entity.parse.failed') return res.status(400).send('Invalid request body.');
-  console.error(err.code || err.name || 'Unexpected error');
+  req.app.locals.logger.reportError('request_error', err, { requestId: req.requestId });
   return res.status(500).send('Something went wrong.');
 }
 

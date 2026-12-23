@@ -8,11 +8,15 @@ const { actionableDatabaseTlsError } = require('../security/database-tls-errors'
 const MySqlAdapter = require('./mysql-adapter');
 const PostgresAdapter = require('./postgres-adapter');
 
-const adapters = {};
+const { createAdapterRegistry } = require('./adapter-registry');
+let runtime = {};
+let registry = createRegistry();
 let policy = createDatabaseConnectionPolicy();
 
 function configure(options = {}) {
   policy = createDatabaseConnectionPolicy(options);
+  runtime = options.runtime || {};
+  if (registry.stats().cachedAdapters === 0) registry = createRegistry();
 }
 
 function validateConnectionTarget(config) {
@@ -23,51 +27,35 @@ function adapterFor(conn) {
   return conn && conn.db_type === 'postgres' ? PostgresAdapter : MySqlAdapter;
 }
 
-async function getAdapter(userId, connId) {
-  const key = `${userId}:${connId}`;
-  const existing = adapters[key];
-  if (existing && !existing.closed) return existing;
+function createRegistry() {
+  return createAdapterRegistry({
+    create: createAdapter,
+    maxAdapters: runtime.maxAdapters,
+    maxUserAdapters: runtime.maxUserAdapters,
+    idleMs: runtime.adapterIdleMs
+  });
+}
 
-  if (existing) {
-    await existing.close().catch(() => {});
-    delete adapters[key];
-  }
-
+async function createAdapter(userId, connId) {
   const conn = await store.getConnectionById(userId, connId, true);
   if (!conn) return null;
-
   const target = await validateConnectionTarget(conn);
-
   const Adapter = adapterFor(conn);
-  const adapter = new Adapter({
+  return new Adapter({
     ...conn,
     ssl: target.ssl,
     host: target.connectHost,
     servername: target.host,
-    port: target.port
+    port: target.port,
+    poolSize: runtime.poolSize,
+    maxPgPools: runtime.maxPgPools
   });
-  adapters[key] = adapter;
-  return adapter;
 }
 
-async function removePool(userId, connId) {
-  const key = `${userId}:${connId}`;
-  const adapter = adapters[key];
-  if (adapter) {
-    await adapter.close().catch(() => {});
-    delete adapters[key];
-  }
-}
-
-function removeAllUserPools(userId) {
-  const prefix = `${userId}:`;
-  Object.keys(adapters).forEach((key) => {
-    if (key.startsWith(prefix)) {
-      const adapter = adapters[key];
-      adapter.close().catch(() => {});
-      delete adapters[key];
-    }
-  });
+async function getAdapter(userId, connId) {
+  const lease = await registry.acquire(userId, connId);
+  lease.release();
+  return lease.adapter;
 }
 
 async function tryConnectPg(config, useSSL) {
@@ -82,8 +70,11 @@ async function tryConnectPg(config, useSSL) {
     ssl: postgresTlsOptions({ ...config, ssl: useSSL })
   };
   const client = new Client(connConfig);
-  await client.connect();
-  await client.end();
+  try {
+    await client.connect();
+  } finally {
+    await client.end();
+  }
 }
 
 async function tryConnectMySql(config, useSSL) {
@@ -96,8 +87,11 @@ async function tryConnectMySql(config, useSSL) {
     connectTimeout: 10000
   };
   const conn = await mysql.createConnection(connConfig);
-  await conn.ping();
-  await conn.end();
+  try {
+    await conn.ping();
+  } finally {
+    await conn.end();
+  }
 }
 
 async function testConnection(config) {
@@ -127,8 +121,12 @@ async function testConnection(config) {
 module.exports = {
   configure,
   getAdapter,
-  removePool,
-  removeAllUserPools,
+  acquireAdapter: (userId, connId) => registry.acquire(userId, connId),
+  removePool: (userId, connId) => registry.remove(userId, connId),
+  removeAllUserPools: (userId) => registry.removeUser(userId),
+  closeAll: () => registry.closeAll(),
+  sweepIdle: () => registry.sweep(),
+  poolStats: () => registry.stats(),
   testConnection,
   validateConnectionTarget,
   isTlsOptional: () => policy.tlsOptional

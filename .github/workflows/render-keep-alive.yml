@@ -1,13 +1,18 @@
-name: Render Keep-Alive Ping
+name: Manual deployment readiness probe
 
 on:
-  schedule:
-    - cron: '*/5 * * * *'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  ping:
+  probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Render health endpoint
-        run: curl -fsS -o /dev/null "${{ secrets.RENDER_URL }}/health"
+      - name: Check deployed service readiness
+        env:
+          RENDER_URL: ${{ secrets.RENDER_URL }}
+        run: |
+          test -n "$RENDER_URL"
+          curl --fail --silent --show-error --max-time 30 --output /dev/null "${RENDER_URL%/}/health/ready"

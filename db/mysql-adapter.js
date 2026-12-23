@@ -38,8 +38,8 @@ function getPoolConfig(config) {
     password: config.password,
     database: config.database_name || config.database || undefined,
     waitForConnections: true,
-    connectionLimit: 10,
-    queueLimit: 0,
+    connectionLimit: config.poolSize || 4,
+    queueLimit: 32,
     multipleStatements: true,
     dateStrings: true,
     connectTimeout: 10000
@@ -63,7 +63,7 @@ class MySqlAdapter extends DbAdapter {
   async close() {
     this.closed = true;
     if (this.pool) {
-      await this.pool.end().catch(() => {});
+      await this.pool.end();
     }
   }
 

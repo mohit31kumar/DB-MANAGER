@@ -8,15 +8,16 @@ function parseBoolean(value, fallback = false) {
 }
 
 function parsePositiveInteger(value, fallback, name) {
-  const parsed = Number.parseInt(value ?? fallback, 10);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
+  const raw = String(value ?? fallback);
+  const parsed = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(parsed) || parsed <= 0 || parsed > 2147483647) {
     throw new Error(`${name} must be a positive integer.`);
   }
   return parsed;
 }
 
 function loadConfig(env = process.env) {
-  const port = parsePositiveInteger(env.APP_PORT, 3000, 'APP_PORT');
+  const port = parsePositiveInteger(env.APP_PORT || env.PORT, 3000, 'APP_PORT');
   const nodeEnv = env.NODE_ENV || 'development';
   const appBaseUrl = (env.APP_BASE_URL || `http://localhost:${port}`).replace(/\/+$/, '');
 
@@ -49,6 +50,17 @@ function loadConfig(env = process.env) {
         'IMPORT_STATEMENT_TIMEOUT_MS'
       ),
       csvFieldMaxBytes: parsePositiveInteger(env.CSV_FIELD_MAX_BYTES, 1024 * 1024, 'CSV_FIELD_MAX_BYTES')
+    },
+    runtime: {
+      shutdownTimeoutMs: parsePositiveInteger(env.SHUTDOWN_TIMEOUT_MS, 25000, 'SHUTDOWN_TIMEOUT_MS'),
+      readinessTimeoutMs: parsePositiveInteger(env.READINESS_TIMEOUT_MS, 2000, 'READINESS_TIMEOUT_MS'),
+      maxRequests: parsePositiveInteger(env.MAX_ACTIVE_REQUESTS, 100, 'MAX_ACTIVE_REQUESTS'),
+      metricsIntervalMs: parsePositiveInteger(env.METRICS_INTERVAL_MS, 60000, 'METRICS_INTERVAL_MS'),
+      maxAdapters: parsePositiveInteger(env.MAX_CACHED_ADAPTERS, 32, 'MAX_CACHED_ADAPTERS'),
+      maxUserAdapters: parsePositiveInteger(env.MAX_USER_ADAPTERS, 4, 'MAX_USER_ADAPTERS'),
+      adapterIdleMs: parsePositiveInteger(env.ADAPTER_IDLE_MS, 300000, 'ADAPTER_IDLE_MS'),
+      poolSize: parsePositiveInteger(env.EXTERNAL_POOL_SIZE, 4, 'EXTERNAL_POOL_SIZE'),
+      maxPgPools: parsePositiveInteger(env.MAX_POSTGRES_POOLS, 4, 'MAX_POSTGRES_POOLS')
     },
     session: {
       ttlHours: parsePositiveInteger(env.SESSION_TTL_HOURS, 24, 'SESSION_TTL_HOURS')
@@ -96,6 +108,10 @@ function loadConfig(env = process.env) {
 
 function validateConfig(config) {
   const errors = [];
+  if (config.port > 65535) errors.push('APP_PORT (or PORT) must be at most 65535.');
+  if (config.runtime.maxUserAdapters > config.runtime.maxAdapters) {
+    errors.push('MAX_USER_ADAPTERS cannot exceed MAX_CACHED_ADAPTERS.');
+  }
 
   try {
     const url = new URL(config.appBaseUrl);

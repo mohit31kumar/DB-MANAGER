@@ -178,7 +178,7 @@ Paste any of these into the connection form, click **Parse & Fill**, and the fie
 
 ### Prerequisites
 
-- Node.js 26 LTS
+- Node.js 26 (supported release line)
 - MySQL/MariaDB or PostgreSQL server (local or remote)
 
 ### Installation
@@ -206,6 +206,15 @@ npm start
 3. Create an account and verify its email address
 4. Add your first public database connection (or paste a connection string)
 5. Start managing your databases
+
+## Deployment and operations
+
+See the [deployment and operations guide](docs/DEPLOYMENT.md) for Docker Compose,
+production hosting, liveness/readiness probes, resource controls, structured logs,
+graceful shutdown, and backup/recovery procedures.
+The Compose stack is local development only; production retains mandatory TLS and
+public-host restrictions. `/health` is compatible with existing liveness consumers;
+use `/health/ready` to check the internal MySQL dependency.
 
 ## Configuration
 

@@ -2,6 +2,8 @@
 
 const { Pool } = require('pg');
 const DbAdapter = require('./adapter');
+const { logger } = require('../infrastructure/logger');
+const { capacityError } = require('./adapter-registry');
 const { postgresTlsOptions } = require('../security/postgres-tls');
 const { normalizePagination, postgresColumnType } = require('./validation');
 
@@ -44,6 +46,7 @@ function getPoolConfig(config) {
     password: config.password,
     database: config.database_name || config.database || undefined,
     connectionTimeoutMillis: 10000,
+    max: config.poolSize || 4,
     ssl: postgresTlsOptions(config)
   };
 
@@ -87,8 +90,15 @@ class PostgresAdapter extends DbAdapter {
     super(config);
     this.dialect = 'postgres';
     this.database = config.database_name || config.database || 'postgres';
-    this.pools = {};
-    this.poolFactory = options.poolFactory || ((poolConfig) => new Pool(poolConfig));
+    this.pools = Object.create(null);
+    this.maxPools = config.maxPgPools || 4;
+    this.poolFactory =
+      options.poolFactory ||
+      ((poolConfig) => {
+        const pool = new Pool(poolConfig);
+        pool.on('error', (err) => logger.reportError('postgres_idle_pool_error', err));
+        return pool;
+      });
     this.pools[this.database] = options.pool || this.poolFactory(getPoolConfig(config));
   }
 
@@ -98,7 +108,9 @@ class PostgresAdapter extends DbAdapter {
 
   poolFor(db) {
     const name = db || this.database;
+    if (this.closed) throw new Error('Pool is closed.');
     if (this.pools[name]) return this.pools[name];
+    if (Object.keys(this.pools).length >= this.maxPools) throw capacityError();
     const poolConfig = getPoolConfig(this.config);
     poolConfig.database = name;
     this.pools[name] = this.poolFactory(poolConfig);
@@ -107,12 +119,11 @@ class PostgresAdapter extends DbAdapter {
 
   async close() {
     this.closed = true;
-    for (const name of Object.keys(this.pools)) {
-      try {
-        await this.pools[name].end().catch(() => {});
-      } catch {}
-    }
-    this.pools = {};
+    const pools = Object.values(this.pools);
+    this.pools = Object.create(null);
+    const results = await Promise.allSettled(pools.map((pool) => Promise.resolve().then(() => pool.end())));
+    if (results.some((result) => result.status === 'rejected'))
+      throw new Error('PostgreSQL pool cleanup failed.');
   }
 
   async queryRawOn(db, sql, params = []) {

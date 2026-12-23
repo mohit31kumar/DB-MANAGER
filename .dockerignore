@@ -1,0 +1,13 @@
+.git
+.github
+node_modules
+website
+test
+docs
+.env
+.env.*
+*.log
+*.pem
+*.key
+*.crt
+users.db*

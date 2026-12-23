@@ -22,7 +22,7 @@ function createTableController() {
         dbType: req.connConfig ? req.connConfig.db_type : null
       });
     } catch (err) {
-      console.error(err);
+      req.app.locals.logger.reportError('database_operation_failed', err, { requestId: req.requestId });
       res.render('table/structure', {
         db,
         table,
@@ -68,7 +68,7 @@ function createTableController() {
         dbType: req.connConfig ? req.connConfig.db_type : null
       });
     } catch (err) {
-      console.error(err);
+      req.app.locals.logger.reportError('database_operation_failed', err, { requestId: req.requestId });
       res.render('table/browse', {
         db,
         table,

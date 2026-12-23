@@ -25,8 +25,8 @@ function createConnectionsService({ store, db }) {
     return connId;
   }
   async function remove(userId, connId) {
-    await db.removePool(userId, connId);
     await store.deleteConnection(userId, connId);
+    await db.removePool(userId, connId);
   }
   return { save, remove };
 }

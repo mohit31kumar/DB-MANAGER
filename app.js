@@ -6,6 +6,9 @@ const helmet = require('helmet');
 const path = require('node:path');
 const { createCsrfProtection } = require('./security/csrf');
 const { createRequestContext } = require('./middleware/request-context');
+const { createHealth } = require('./infrastructure/health');
+const { logger: defaultLogger } = require('./infrastructure/logger');
+const { createOperationalMiddleware } = require('./middleware/operational');
 const { handleError } = require('./middleware/error-handler');
 
 const { createAuthRouter } = require('./features/auth/routes');
@@ -16,7 +19,18 @@ const { createTableRouter } = require('./features/tables/routes');
 const { createQueryRouter } = require('./features/query/routes');
 const { createImportRouter } = require('./features/import-export/routes');
 
-function createApp({ config, store, db, emailVerification, sessionStore }) {
+function createApp({
+  config,
+  store,
+  db,
+  emailVerification,
+  sessionStore,
+  health = createHealth({
+    check: () => store.testInternalConnection(),
+    timeoutMs: config.runtime?.readinessTimeoutMs
+  }),
+  logger = defaultLogger
+}) {
   const app = express();
   const sessionTtlHours = config.session?.ttlHours || 24;
   const requestBodyLimit = config.requestBodyLimit || '100kb';
@@ -53,6 +67,25 @@ function createApp({ config, store, db, emailVerification, sessionStore }) {
       strictTransportSecurity: config.isProduction ? { maxAge: 31536000, includeSubDomains: true } : false
     })
   );
+  app.locals.logger = logger;
+  const operations = createOperationalMiddleware({
+    health,
+    logger,
+    maxRequests: config.runtime?.maxRequests
+  });
+  app.locals.runtimeStats = operations.stats;
+  app.use(operations.requestLog);
+  app.get(['/health', '/health/live'], (_req, res) => {
+    res.set('Cache-Control', 'no-store').status(200).json({ status: 'ok' });
+  });
+  app.get('/health/ready', async (_req, res) => {
+    const ready = await health.ready();
+    res
+      .set('Cache-Control', 'no-store')
+      .status(ready ? 200 : 503)
+      .json({ status: ready ? 'ok' : 'unavailable' });
+  });
+  app.use(operations.admit);
   app.use(express.static(path.join(__dirname, 'public')));
   app.use(express.urlencoded({ extended: true, limit: requestBodyLimit }));
   app.use(express.json({ limit: requestBodyLimit }));
@@ -73,10 +106,6 @@ function createApp({ config, store, db, emailVerification, sessionStore }) {
       }
     })
   );
-
-  app.get('/health', (_req, res) => {
-    res.status(200).json({ status: 'ok' });
-  });
 
   app.use(createCsrfProtection({ enabled: csrfEnabled }));
 

@@ -1,5 +1,14 @@
 'use strict';
 
+async function attachAdapter(db, req, res, userId, connId) {
+  if (!db.acquireAdapter) return db.getAdapter(userId, connId);
+  const lease = await db.acquireAdapter(userId, connId);
+  res.once('finish', lease.release);
+  res.once('close', lease.release);
+  if (res.destroyed || res.writableFinished) lease.release();
+  return lease.adapter;
+}
+
 const { sessionUser } = require('../features/auth/service');
 
 function createRequestContext({ config, store, db }) {
@@ -44,9 +53,10 @@ function createRequestContext({ config, store, db }) {
           const activeConn = await store.getConnectionById(userId, req.session.connId);
           req.connId = req.session.connId;
           try {
-            req.adapter = activeConn ? await db.getAdapter(userId, req.session.connId) : null;
+            req.adapter = activeConn ? await attachAdapter(db, req, res, userId, req.session.connId) : null;
           } catch (err) {
-            if (!['BLOCKED_DATABASE_HOST', 'DATABASE_TLS_REQUIRED'].includes(err.code)) throw err;
+            if (!['BLOCKED_DATABASE_HOST', 'DATABASE_TLS_REQUIRED', 'DATABASE_CAPACITY'].includes(err.code))
+              throw err;
             req.adapter = null;
             res.locals.connectionError = err.message;
           }
@@ -70,4 +80,4 @@ function createRequestContext({ config, store, db }) {
   };
 }
 
-module.exports = { createRequestContext };
+module.exports = { createRequestContext, attachAdapter };

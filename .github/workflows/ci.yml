@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, refactor]
   pull_request:
-    branches: [main]
+    branches: [main, refactor]
 
 permissions:
   contents: read
@@ -98,3 +98,49 @@ jobs:
         env:
           DB_ADAPTER_INTEGRATION: '1'
         run: node --test --test-reporter=spec test/adapter.integration.test.js
+
+  container-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Start development stack
+        run: |
+          export COMPOSE_DB_PASSWORD="$(openssl rand -hex 24)"
+          export COMPOSE_ROOT_PASSWORD="$(openssl rand -hex 24)"
+          export SESSION_SECRET="$(openssl rand -hex 32)"
+          export CREDENTIAL_ENCRYPTION_KEYS="v1:$(openssl rand -base64 32)"
+          # Retain credentials for subsequent compose commands without printing them.
+          for name in COMPOSE_DB_PASSWORD COMPOSE_ROOT_PASSWORD SESSION_SECRET CREDENTIAL_ENCRYPTION_KEYS; do
+            echo "::add-mask::${!name}"
+            printf '%s=%s\n' "$name" "${!name}" >> "$GITHUB_ENV"
+          done
+          docker compose up --build --wait --wait-timeout 240
+      - name: Check public probes, dependency outage and graceful shutdown
+        run: |
+          curl -fsS http://127.0.0.1:3000/health/live
+          curl -fsS http://127.0.0.1:3000/health/ready
+          docker compose stop mysql
+          curl -fsS http://127.0.0.1:3000/health/live
+          test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:3000/health/ready)" = "503"
+          docker compose stop app
+          test "$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq app)")" = "0"
+          docker compose logs app | grep '"event":"shutdown_complete"'
+      - name: Remove test stack
+        if: always()
+        run: |
+          : "${COMPOSE_DB_PASSWORD:=unused}"
+          : "${COMPOSE_ROOT_PASSWORD:=unused}"
+          : "${SESSION_SECRET:=unused}"
+          : "${CREDENTIAL_ENCRYPTION_KEYS:=unused}"
+          export COMPOSE_DB_PASSWORD COMPOSE_ROOT_PASSWORD SESSION_SECRET CREDENTIAL_ENCRYPTION_KEYS
+          docker compose down --volumes --remove-orphans
+
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high

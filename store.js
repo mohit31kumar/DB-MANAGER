@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { runInternalMigrations } = require('./infrastructure/internal-migrations');
 const { parseBoolean } = require('./config');
+const { logger } = require('./infrastructure/logger');
 
 const INTERNAL_DB_HOST = process.env.INTERNAL_DB_HOST || 'localhost';
 const INTERNAL_DB_PORT = parseInt(process.env.INTERNAL_DB_PORT || '3306', 10);
@@ -23,11 +24,15 @@ const pool = mysql.createPool({
   database: INTERNAL_DB_NAME,
   waitForConnections: true,
   connectionLimit: 10,
-  queueLimit: 0,
+  queueLimit: 100,
   dateStrings: true,
   connectTimeout: 10000,
   ssl: INTERNAL_DB_SSL
-    ? { rejectUnauthorized: true, ...(INTERNAL_DB_SSL_CA ? { ca: INTERNAL_DB_SSL_CA } : {}) }
+    ? {
+        rejectUnauthorized: true,
+        verifyIdentity: true,
+        ...(INTERNAL_DB_SSL_CA ? { ca: INTERNAL_DB_SSL_CA } : {})
+      }
     : undefined
 });
 
@@ -186,7 +191,7 @@ async function migrateFromSqliteIfNeeded() {
   try {
     Database = require('better-sqlite3');
   } catch {
-    console.warn('Skipping SQLite migration: better-sqlite3 is not installed.');
+    logger.warn('sqlite_migration_skipped', { reason: 'optional_dependency_missing' });
     return;
   }
 
@@ -644,6 +649,7 @@ function detectDbType(_host, _database) {
 module.exports = {
   initialize,
   getPool,
+  close: () => pool.end(),
   testInternalConnection,
   getUserCount,
   createUser,

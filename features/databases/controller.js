@@ -14,7 +14,7 @@ function createDatabaseController() {
         dbType: req.connConfig ? req.connConfig.db_type : null
       });
     } catch (err) {
-      console.error(err);
+      req.app.locals.logger.reportError('database_operation_failed', err, { requestId: req.requestId });
       res.render('database', {
         dbName,
         tables: [],
@@ -32,7 +32,7 @@ function createDatabaseController() {
       await req.adapter.createDatabase(name.trim(), collation || undefined);
       res.redirect('/database/' + encodeURIComponent(name.trim()));
     } catch (err) {
-      console.error(err);
+      req.app.locals.logger.reportError('database_operation_failed', err, { requestId: req.requestId });
       res.redirect('/?error=' + encodeURIComponent(err.message));
     }
   };
@@ -43,7 +43,7 @@ function createDatabaseController() {
       await req.adapter.dropDatabase(dbName);
       res.redirect('/');
     } catch (err) {
-      console.error(err);
+      req.app.locals.logger.reportError('database_operation_failed', err, { requestId: req.requestId });
       res.redirect('/?error=' + encodeURIComponent(err.message));
     }
   };
@@ -71,7 +71,7 @@ function createDatabaseController() {
         signal: controller.signal
       });
     } catch (err) {
-      console.error(err);
+      req.app.locals.logger.reportError('database_operation_failed', err, { requestId: req.requestId });
       if (res.headersSent) {
         res.destroy(err);
         return;

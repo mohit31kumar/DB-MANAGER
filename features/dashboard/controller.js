@@ -1,5 +1,7 @@
 'use strict';
 
+const { attachAdapter } = require('../../middleware/request-context');
+
 function createIndexController({ store, db }) {
   const dashboard = async (req, res) => {
     if (!req.session || !req.session.user) {
@@ -37,9 +39,12 @@ function createIndexController({ store, db }) {
         dbType: req.connConfig ? req.connConfig.db_type : null
       });
     } catch (err) {
-      if (err.message === 'Pool is closed.' || (err.message && err.message.includes('pool'))) {
+      if (
+        err.message === 'Pool is closed.' ||
+        (err.message && err.message.includes('pool') && err.code !== 'DATABASE_CAPACITY')
+      ) {
         await db.removePool(userId, req.connId);
-        req.adapter = await db.getAdapter(userId, req.connId);
+        req.adapter = await attachAdapter(db, req, res, userId, req.connId);
         if (req.adapter) {
           try {
             const databases = await req.adapter.getDatabases();
@@ -50,7 +55,9 @@ function createIndexController({ store, db }) {
               dbType: req.connConfig ? req.connConfig.db_type : null
             });
           } catch (retryErr) {
-            console.error(retryErr);
+            req.app.locals.logger.reportError('database_operation_failed', retryErr, {
+              requestId: req.requestId
+            });
           }
         }
         return res.render('dashboard', {
@@ -69,7 +76,7 @@ function createIndexController({ store, db }) {
           dbType: null
         });
       }
-      console.error(err);
+      req.app.locals.logger.reportError('database_operation_failed', err, { requestId: req.requestId });
       return res.render('dashboard', {
         databases: [],
         user: req.session.user,
