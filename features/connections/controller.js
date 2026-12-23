@@ -1,34 +1,35 @@
-const express = require('express');
-const { actionableDatabaseTlsError } = require('../security/database-tls-errors');
-function createConnectionsRouter({ store, db }) {
-  const router = express.Router();
-  const { removePool, testConnection } = db;
+'use strict';
+
+const { parsePositiveId, isNonEmptyString } = require('../../shared/validation.mts');
+const { createConnectionsService } = require('./service');
+const { actionableDatabaseTlsError } = require('../../security/database-tls-errors');
+function createConnectionsController({ store, db }) {
+  const service = createConnectionsService({ store, db });
 
   function requireAuth(req, res, next) {
     if (req.session && req.session.user) return next();
     res.redirect('/login');
   }
 
-  router.use(requireAuth);
-  router.use((_req, res, next) => {
+  const setTlsOptions = (_req, res, next) => {
     res.locals.tlsOptional = db.isTlsOptional();
     next();
-  });
+  };
 
-  router.get('/', async (req, res) => {
+  const list = async (req, res) => {
     const conns = await store.getUserConnections(req.session.user.id);
     const activeId = req.session.connId || null;
     res.render('connections', { conns, activeId, user: req.session.user, error: null, success: null });
-  });
+  };
 
-  router.get('/add', (req, res) => {
+  const showAdd = (req, res) => {
     const welcome = req.query.welcome === '1';
     res.render('add-connection', { user: req.session.user, error: null, welcome });
-  });
+  };
 
-  router.post('/add', async (req, res) => {
-    const { name, host, port, user: dbUser, password, database, ssl, db_type } = req.body;
-    if (!name || !host || !dbUser) {
+  const add = async (req, res) => {
+    const { name, host, user: dbUser } = req.body;
+    if (![name, host, dbUser].every(isNonEmptyString)) {
       return res.render('add-connection', {
         user: req.session.user,
         error: 'Name, host, and username are required.',
@@ -36,23 +37,7 @@ function createConnectionsRouter({ store, db }) {
       });
     }
     try {
-      const target = await db.validateConnectionTarget({
-        host,
-        port,
-        ssl,
-        db_type
-      });
-      const userId = req.session.user.id;
-      const connId = await store.addConnection(userId, {
-        name,
-        host: target.host,
-        port: target.port,
-        user: dbUser,
-        password,
-        database: database || '',
-        ssl: target.ssl,
-        db_type: db_type || 'mysql'
-      });
+      const connId = await service.save(req.session.user.id, req.body);
       if (!req.session.connId) {
         req.session.connId = connId;
       }
@@ -64,38 +49,25 @@ function createConnectionsRouter({ store, db }) {
         welcome: false
       });
     }
-  });
+  };
 
-  router.get('/:id/edit', async (req, res) => {
-    const conn = await store.getConnectionById(req.session.user.id, parseInt(req.params.id));
+  const showEdit = async (req, res) => {
+    const connId = parsePositiveId(req.params.id);
+    if (!connId) return res.redirect('/connections');
+    const conn = await store.getConnectionById(req.session.user.id, connId);
     if (!conn) return res.redirect('/connections');
     res.render('edit-connection', { connId: conn.id, conn, user: req.session.user, error: null });
-  });
+  };
 
-  router.post('/:id/edit', async (req, res) => {
-    const connId = parseInt(req.params.id);
-    const { name, host, port, user: dbUser, password, database, ssl, db_type } = req.body;
+  const edit = async (req, res) => {
+    const connId = parsePositiveId(req.params.id);
+    if (!connId) return res.redirect('/connections');
+    const { name, host, port, user: dbUser, database, ssl, db_type } = req.body;
     const userId = req.session.user.id;
     const existing = await store.getConnectionById(userId, connId);
     if (!existing) return res.redirect('/connections');
     try {
-      const target = await db.validateConnectionTarget({
-        host,
-        port,
-        ssl,
-        db_type
-      });
-      await store.updateConnection(userId, connId, {
-        name,
-        host: target.host,
-        port: target.port,
-        user: dbUser,
-        password,
-        database: database || '',
-        ssl: target.ssl,
-        db_type: db_type || 'mysql'
-      });
-      await removePool(userId, connId);
+      await service.save(userId, req.body, connId);
       res.redirect('/connections');
     } catch (err) {
       res.status(400).render('edit-connection', {
@@ -114,33 +86,42 @@ function createConnectionsRouter({ store, db }) {
         error: err.message
       });
     }
-  });
+  };
 
-  router.post('/:id/delete', async (req, res) => {
-    const connId = parseInt(req.params.id);
+  const remove = async (req, res) => {
+    const connId = parsePositiveId(req.params.id);
+    if (!connId) return res.redirect('/connections');
     const userId = req.session.user.id;
-    await removePool(userId, connId);
-    await store.deleteConnection(userId, connId);
+    await service.remove(userId, connId);
     if (req.session.connId === connId) {
       const remaining = await store.getUserConnections(userId);
       req.session.connId = remaining.length > 0 ? remaining[0].id : null;
     }
     res.redirect('/connections');
-  });
+  };
 
-  router.post('/:id/activate', async (req, res) => {
-    const connId = parseInt(req.params.id);
+  const activate = async (req, res) => {
+    const connId = parsePositiveId(req.params.id);
+    if (!connId) return res.redirect('/connections');
     const userId = req.session.user.id;
     const conn = await store.getConnectionById(userId, connId);
     if (!conn) return res.redirect('/connections');
     req.session.connId = connId;
     res.redirect('/');
-  });
+  };
 
-  router.post('/test', async (req, res) => {
+  const test = async (req, res) => {
     const { host, port, user: dbUser, password, database, ssl, db_type } = req.body;
     try {
-      const result = await testConnection({ host, port, username: dbUser, password, database, ssl, db_type });
+      const result = await db.testConnection({
+        host,
+        port,
+        username: dbUser,
+        password,
+        database,
+        ssl,
+        db_type
+      });
       const msg =
         result.note || (result.ssl ? 'Connection successful (SSL enabled).' : 'Connection successful!');
       res.json({ success: true, message: msg });
@@ -148,9 +129,9 @@ function createConnectionsRouter({ store, db }) {
       const actionableError = actionableDatabaseTlsError(err);
       res.json({ success: false, message: actionableError.message });
     }
-  });
+  };
 
-  return router;
+  return { requireAuth, setTlsOptions, list, showAdd, add, showEdit, edit, remove, activate, test };
 }
 
-module.exports = { createConnectionsRouter };
+module.exports = { createConnectionsController };

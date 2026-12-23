@@ -9,5 +9,3 @@ website/package-lock.json
 # Legacy files will be formatted when their Phase 1 modules are refactored.
 .github/workflows/deploy.yml
 public/css/style.css
-routes/database.js
-routes/table.js

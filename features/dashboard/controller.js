@@ -1,11 +1,7 @@
 'use strict';
 
-const express = require('express');
-
-function createIndexRouter({ store, db }) {
-  const router = express.Router();
-
-  router.get('/', async (req, res) => {
+function createIndexController({ store, db }) {
+  const dashboard = async (req, res) => {
     if (!req.session || !req.session.user) {
       return res.redirect('/login');
     }
@@ -81,9 +77,9 @@ function createIndexRouter({ store, db }) {
         dbType: null
       });
     }
-  });
+  };
 
-  return router;
+  return { dashboard };
 }
 
-module.exports = { createIndexRouter };
+module.exports = { createIndexController };

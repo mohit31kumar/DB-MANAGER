@@ -11,7 +11,8 @@ module.exports = [
       '*.js',
       'db/**/*.js',
       'infrastructure/**/*.js',
-      'routes/**/*.js',
+      'features/**/*.js',
+      'middleware/**/*.js',
       'services/**/*.js',
       'security/**/*.js',
       'test/**/*.js'
@@ -25,13 +26,6 @@ module.exports = [
       'no-unused-vars': ['error', { argsIgnorePattern: '^_', caughtErrorsIgnorePattern: '^_' }],
       'no-useless-catch': 'error',
       'no-empty': ['error', { allowEmptyCatch: true }]
-    }
-  },
-  {
-    files: ['db/adapter.js'],
-    rules: {
-      'no-unused-vars': 'off',
-      'require-yield': 'off'
     }
   },
   {

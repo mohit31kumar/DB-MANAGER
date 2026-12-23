@@ -1,40 +1,12 @@
 'use strict';
 
-const express = require('express');
 const { rateLimit } = require('express-rate-limit');
 
-function normalizeEmail(value) {
-  return String(value || '')
-    .trim()
-    .toLowerCase();
-}
+const { normalizeEmail, isValidEmail, isNonEmptyString } = require('../../shared/validation.mts');
 
-function isValidEmail(email) {
-  return email.length <= 320 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
-}
+const { sessionUser, regenerateSession } = require('./service');
 
-function sessionUser(user) {
-  return {
-    id: user.id,
-    username: user.username,
-    email: user.email || null,
-    emailVerified: Boolean(user.email_verified_at)
-  };
-}
-
-function regenerateSession(req) {
-  const csrfToken = req.session.csrfToken;
-  return new Promise((resolve, reject) => {
-    req.session.regenerate((err) => {
-      if (err) return reject(err);
-      if (csrfToken) req.session.csrfToken = csrfToken;
-      return resolve();
-    });
-  });
-}
-
-function createAuthRouter({ store, emailVerification, config }) {
-  const router = express.Router();
+function createAuthController({ store, emailVerification, config }) {
   const registrationLimiter = rateLimit({
     windowMs: 60 * 60 * 1000,
     limit: 5,
@@ -50,7 +22,7 @@ function createAuthRouter({ store, emailVerification, config }) {
     message: 'Too many verification email requests. Please try again later.'
   });
 
-  router.get('/login', (req, res) => {
+  const showLogin = (req, res) => {
     if (req.session?.user) {
       if (req.session.user.emailVerified) return res.redirect('/');
       return res.redirect(req.session.user.email ? '/verify-email/pending' : '/verify-email/setup');
@@ -60,11 +32,11 @@ function createAuthRouter({ store, emailVerification, config }) {
       success: req.query.verified === '1' ? 'Email verified. You can now sign in.' : null,
       username: ''
     });
-  });
+  };
 
-  router.post('/login', async (req, res) => {
+  const login = async (req, res) => {
     const { username, password } = req.body;
-    if (!username || !password) {
+    if (!isNonEmptyString(username) || !isNonEmptyString(password)) {
       return res.status(400).render('login', {
         error: 'Username and password are required.',
         success: null,
@@ -107,9 +79,9 @@ function createAuthRouter({ store, emailVerification, config }) {
     if (!user.email) return res.redirect('/verify-email/setup');
     if (!user.email_verified_at) return res.redirect('/verify-email/pending');
     return res.redirect('/');
-  });
+  };
 
-  router.get('/register', async (req, res) => {
+  const showRegister = async (req, res) => {
     if (!config.registrationEnabled) {
       return res.status(404).render('login', {
         error: 'Public registration is currently disabled.',
@@ -123,9 +95,9 @@ function createAuthRouter({ store, emailVerification, config }) {
     }
     const hasUsers = (await store.getUserCount()) > 0;
     res.render('register', { error: null, username: '', email: '', hasUsers });
-  });
+  };
 
-  router.post('/register', registrationLimiter, async (req, res) => {
+  const register = async (req, res) => {
     if (!config.registrationEnabled) {
       return res.status(404).render('login', {
         error: 'Public registration is currently disabled.',
@@ -144,7 +116,7 @@ function createAuthRouter({ store, emailVerification, config }) {
     const renderError = (status, error) =>
       res.status(status).render('register', { error, username, email, hasUsers });
 
-    if (!username || !email || !password || !confirm_password) {
+    if (![username, email, password, confirm_password].every(isNonEmptyString)) {
       return renderError(400, 'All fields are required.');
     }
     if (username.length < 3 || username.length > 30) {
@@ -195,9 +167,9 @@ function createAuthRouter({ store, emailVerification, config }) {
       }
       throw err;
     }
-  });
+  };
 
-  router.get('/verify-email/setup', async (req, res) => {
+  const showEmailSetup = async (req, res) => {
     if (!req.session?.user) return res.redirect('/login');
     const user = await store.getUserById(req.session.user.id);
     if (!user) return req.session.destroy(() => res.redirect('/login'));
@@ -211,9 +183,9 @@ function createAuthRouter({ store, emailVerification, config }) {
       success: null,
       retryAfter: 0
     });
-  });
+  };
 
-  router.post('/verify-email/setup', verificationEmailLimiter, async (req, res) => {
+  const setupEmail = async (req, res) => {
     if (!req.session?.user) return res.redirect('/login');
     const email = normalizeEmail(req.body.email);
     const user = await store.getUserById(req.session.user.id);
@@ -271,9 +243,9 @@ function createAuthRouter({ store, emailVerification, config }) {
       });
     }
     return res.redirect('/verify-email/pending?sent=1');
-  });
+  };
 
-  router.get('/verify-email/pending', async (req, res) => {
+  const showPending = async (req, res) => {
     if (!req.session?.user) return res.redirect('/login');
     const user = await store.getUserById(req.session.user.id);
     if (!user) return req.session.destroy(() => res.redirect('/login'));
@@ -292,9 +264,9 @@ function createAuthRouter({ store, emailVerification, config }) {
       success: req.query.sent === '1' ? 'Verification email sent.' : null,
       retryAfter
     });
-  });
+  };
 
-  router.post('/verify-email/resend', verificationEmailLimiter, async (req, res) => {
+  const resendVerification = async (req, res) => {
     if (!req.session?.user) return res.redirect('/login');
     const user = await store.getUserById(req.session.user.id);
     if (!user) return req.session.destroy(() => res.redirect('/login'));
@@ -318,9 +290,9 @@ function createAuthRouter({ store, emailVerification, config }) {
         retryAfter
       });
     }
-  });
+  };
 
-  router.get('/verify-email/confirm', async (req, res) => {
+  const confirmVerification = async (req, res) => {
     try {
       const user = await emailVerification.confirm(req.query.token);
       if (req.session?.user?.id === user.id) {
@@ -344,9 +316,9 @@ function createAuthRouter({ store, emailVerification, config }) {
         retryAfter: 0
       });
     }
-  });
+  };
 
-  router.post('/logout', (req, res) => {
+  const logout = (req, res) => {
     req.session.destroy(() => {
       res.clearCookie('dbm.sid', {
         httpOnly: true,
@@ -356,9 +328,22 @@ function createAuthRouter({ store, emailVerification, config }) {
       });
       res.redirect('/login');
     });
-  });
+  };
 
-  return router;
+  return {
+    showLogin,
+    login,
+    showRegister,
+    register,
+    showEmailSetup,
+    setupEmail,
+    showPending,
+    resendVerification,
+    confirmVerification,
+    logout,
+    registrationLimiter,
+    verificationEmailLimiter
+  };
 }
 
-module.exports = { createAuthRouter, isValidEmail, normalizeEmail };
+module.exports = { createAuthController };

@@ -331,7 +331,7 @@ flowchart TD
     Store -->|mysql2| Internal[(Internal MySQL)]
 ```
 
-Routes in `routes/` talk to the user's databases through the DB adapter layer (`db/adapter.js`, `db/mysql-adapter.js`, `db/postgres-adapter.js`), while application data (users and saved connections) is stored in the internal `db_manager` database via `store.js`.
+Feature controllers and services in `features/` talk to the user's databases through the DB adapter layer (`db/adapter.js`, `db/mysql-adapter.js`, `db/postgres-adapter.js`), while application data (users and saved connections) is stored in the internal `db_manager` database via `store.js`.
 
 ## Project Structure
 
@@ -341,30 +341,42 @@ db-manager/
 ├── server.js              # Express app entry point
 ├── config.js              # Environment parsing and production validation
 ├── db/                    # DB adapters (mysql2 for MySQL, pg for PostgreSQL)
-│   ├── adapter.js         # Common adapter interface
+│   ├── adapter.mts        # Typed adapter contract (adapter.js compatibility entry)
 │   ├── index.js           # Adapter factory, connection pools, testConnection
 │   ├── mysql-adapter.js   # MySQL/MariaDB implementation
 │   ├── postgres-adapter.js # PostgreSQL implementation
 │   ├── row-key.js         # Composite and typed row identities
-│   └── validation.js      # Database-option allowlists and normalization
+│   └── validation.mts     # Typed database-option allowlists (validation.js entry)
 ├── infrastructure/        # Internal schema migration runner
 ├── store.js               # MySQL store (users, connections, saved queries)
 ├── security/              # Outbound database target policy
 ├── services/              # Email, streaming import/export, and query-limit services
-├── routes/
-│   ├── auth.js            # Login/register/logout
-│   ├── connections.js     # Connection management
-│   ├── index.js           # Dashboard
-│   ├── database.js        # Database operations
-│   ├── table.js           # Table structure/browse/CRUD
-│   ├── query.js           # SQL editor
-│   └── import.js          # Import SQL/CSV
+├── features/              # Route wiring, controllers and feature services
+│   ├── auth/
+│   ├── connections/
+│   ├── dashboard/
+│   ├── databases/
+│   ├── tables/
+│   ├── query/
+│   └── import-export/
+├── middleware/            # Request context, adapter guard, error handling
+├── shared/                # Shared typed input validation
+├── tsconfig.json          # Strict incremental TypeScript checking
 ├── views/                 # EJS templates
 │   ├── partials/          # Header, footer, credit
 │   └── table/             # Table-specific views
 ├── public/                # CSS, JavaScript
 └── test/                  # Node test runner and Supertest coverage
 ```
+
+## Development checks
+
+Run `npm ci` and `npm run check` (lint, strict TypeScript checking and tests) before committing.
+The supported application runtime remains Node.js 26. TypeScript modules use native
+type stripping and CommonJS compatibility entry points, with no application build step.
+The MySQL/PostgreSQL driver implementations, controllers, and EJS views remain JavaScript;
+the adapter contract and shared/database validation are the first typed modules.
+See [Phase 4 verification notes](docs/PHASE_4_VERIFICATION.md) for the migration boundary.
 
 ## Security
 
